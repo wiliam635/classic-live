@@ -1,4 +1,5 @@
 #include "Host.h"
+#include <thread>
 #include <juce_audio_processors/format/juce_AudioPluginFormatManagerHelpers.h>
 
 namespace cl
@@ -77,7 +78,7 @@ void Host::createSlot (const juce::PluginDescription& desc, const juce::MemoryBl
 
 //==============================================================================
 PluginScanner::PluginScanner (Host& h, juce::String file) : juce::Thread ("scan"), host (h), singleFile (std::move (file)) {}
-PluginScanner::~PluginScanner() { stopThread (10000); }
+PluginScanner::~PluginScanner() { stopThread (-1); }   // os filhos são encerrados em até 30 ms
 
 bool PluginScanner::scan (juce::AudioPluginFormat& format, const juce::String& id)
 {
@@ -88,11 +89,11 @@ bool PluginScanner::scan (juce::AudioPluginFormat& format, const juce::String& i
                                            id, result.getFile().getFullPathName() }, 0))
         return false;
 
-    // um WaveShell contém centenas de plug-ins e demora bem mais
-    const auto limit = id.containsIgnoreCase ("WaveShell") ? 300000u : 60000u;
+    // um WaveShell contém centenas de plug-ins e demora muito mais
+    const auto limit = id.containsIgnoreCase ("WaveShell") ? 1800000u : 120000u;
     const auto deadline = juce::Time::getMillisecondCounter() + limit;
     while (child.isRunning() && juce::Time::getMillisecondCounter() < deadline && ! threadShouldExit())
-        wait (30);
+        juce::Thread::sleep (30);
     if (child.isRunning()) child.kill();
 
     auto xml = juce::parseXML (result.getFile());
@@ -100,17 +101,53 @@ bool PluginScanner::scan (juce::AudioPluginFormat& format, const juce::String& i
     for (auto* e : xml->getChildIterator())
     {
         juce::PluginDescription d;
-        if (d.loadFromXml (*e)) { host.known.addType (d); results.add (d); }
+        if (d.loadFromXml (*e))
+        {
+            host.known.addType (d);
+            const juce::ScopedLock sl (resultLock);
+            results.add (d);
+        }
     }
     return true;
 }
 
+void PluginScanner::work (const std::vector<Item>& items, int threads)
+{
+    std::atomic<size_t> next { 0 };
+    auto job = [this, &items, &next]
+    {
+        for (size_t i; (i = next++) < items.size() && ! threadShouldExit();)
+        {
+            const auto& item = items[i];
+            const auto shortName = item.format->getNameOfPluginFromIdentifier (item.id);
+            {
+                const juce::ScopedLock sl (resultLock);
+                if (onProgress)
+                    onProgress (juce::String (++done) + "/" + juce::String (total) + "  "
+                                + item.format->getName() + ": " + shortName);
+            }
+            const bool ok = scan (*item.format, item.id);
+            const juce::ScopedLock sl (resultLock);
+            if (! ok) failures.add (shortName);
+            else host.saveKnownList();   // grava a cada plug-in: fechar o app não perde a busca
+        }
+    };
+
+    std::vector<std::thread> pool;
+    for (int t = 1; t < threads; ++t)
+        pool.emplace_back (job);
+    job();
+    for (auto& t : pool)
+        t.join();
+}
+
 void PluginScanner::run()
 {
-    juce::StringArray failed;
+    // ordem: VST3, depois Audio Unit; os Waves (lentos) ficam por último
+    std::vector<Item> quick, wavesUnits, wavesShells;
     juce::Array<juce::AudioPluginFormat*> formats;
     for (auto* format : host.formats.getFormats())
-        if (format->getName() == "VST3") formats.insert (0, format);   // VST3 primeiro
+        if (format->getName() == "VST3") formats.insert (0, format);
         else formats.add (format);
 
     for (auto* format : formats)
@@ -121,18 +158,21 @@ void PluginScanner::run()
                              : format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false);
         for (const auto& id : ids)
         {
-            if (threadShouldExit()) return;
             // já está na lista e o arquivo não mudou
             if (singleFile.isEmpty() && host.known.getTypeForFile (id) != nullptr
                 && host.known.isListingUpToDate (id, *format))
                 continue;
-            const auto shortName = format->getNameOfPluginFromIdentifier (id);
-            if (onProgress) onProgress (format->getName() + ": " + shortName);
-            if (! scan (*format, id)) failed.add (shortName);
-            else host.saveKnownList();   // grava a cada plug-in: fechar o app não perde a busca
+            if (id.containsIgnoreCase ("WaveShell")) wavesShells.push_back ({ format, id });
+            else if (id.endsWith (",ksWV"))          wavesUnits.push_back ({ format, id });
+            else                                     quick.push_back ({ format, id });
         }
     }
-    if (! threadShouldExit() && onFinished) onFinished (results.size(), failed);
+
+    total = (int) (quick.size() + wavesUnits.size() + wavesShells.size());
+    work (quick, 4);
+    work (wavesShells, 1);
+    work (wavesUnits, 4);
+    if (! threadShouldExit() && onFinished) onFinished (results.size(), failures);
 }
 
 //==============================================================================

@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
+#include <iostream>
 
 namespace cl
 {
@@ -45,6 +46,20 @@ public:
             return;
         }
 
+        if (args.contains ("--scan-all"))   // diagnóstico: busca completa sem janela
+        {
+            host = std::make_unique<Host>();
+            scanner = std::make_unique<PluginScanner> (*host);
+            scanner->onProgress = [] (juce::String s) { std::cout << s << std::endl; };
+            scanner->onFinished = [this] (int found, juce::StringArray failed)
+            {
+                std::cout << "encontrados " << found << "; sem resposta: " << failed.joinIntoString (", ") << std::endl;
+                juce::MessageManager::callAsync ([this] { quit(); });
+            };
+            scanner->startThread();
+            return;
+        }
+
         if (const int at = args.indexOf ("--screenshot"); at >= 0 && at + 1 < args.size())
         {
             const auto target = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
@@ -86,10 +101,12 @@ public:
             quit();
     }
 
-    void shutdown() override { window.reset(); }
+    void shutdown() override { scanner.reset(); host.reset(); window.reset(); }
 
 private:
     std::unique_ptr<MainWindow> window;
+    std::unique_ptr<Host> host;
+    std::unique_ptr<PluginScanner> scanner;
 };
 } // namespace cl
 

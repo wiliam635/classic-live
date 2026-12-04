@@ -46,6 +46,13 @@ private:
     // falso se o plug-in não respondeu
     bool scan (juce::AudioPluginFormat&, const juce::String& id);
 
+    struct Item { juce::AudioPluginFormat* format; juce::String id; };
+    void work (const std::vector<Item>&, int threads);
+
+    juce::CriticalSection resultLock;
+    juce::StringArray failures;
+    int done = 0, total = 0;
+
     Host& host;
     const juce::String singleFile;
 };

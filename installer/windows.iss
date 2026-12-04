@@ -1,4 +1,4 @@
-﻿#define Version "1.0.1"
+﻿#define Version "1.0.2"
 [Setup]
 AppId={{7C1B8E52-3C47-4C0B-9B7E-C1A551C11FE1}
 AppName=Classic Live

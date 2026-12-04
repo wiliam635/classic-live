@@ -180,8 +180,12 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
             juce::Component::SafePointer<MainComponent> safe (this);
             juce::MessageManager::callAsync ([safe, last] { if (safe != nullptr) safe->openFile (last); });
         }
-        if (host.known.getNumTypes() == 0)
-            setStatus (U ("Clique em “Buscar plug-ins” para encontrar seus VST3 e Audio Units."));
+        // continua a busca até ela ter sido concluída uma vez
+        if (! settings->getBoolValue ("scanComplete"))
+        {
+            juce::Component::SafePointer<MainComponent> safe (this);
+            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->scanPlugins(); });
+        }
     }
 }
 
@@ -632,6 +636,7 @@ void MainComponent::scanVst3 (const juce::File& target, bool instrument,
 {
     if (scanner != nullptr && scanner->isThreadRunning())
     {
+        pluginsButton.setButtonText ("Buscar plug-ins");
         scanner.reset();   // interrompe a busca geral; o que já foi achado está gravado
         setStatus (U ("Busca interrompida. Clique em “Buscar plug-ins” depois para continuar."));
     }
@@ -1147,7 +1152,12 @@ void MainComponent::scanPlugins()
     juce::Component::SafePointer<MainComponent> safe (this);
     scanner->onProgress = [safe] (juce::String name)
     {
-        juce::MessageManager::callAsync ([safe, name] { if (safe != nullptr) safe->setStatus ("Verificando " + name); });
+        juce::MessageManager::callAsync ([safe, name]
+        {
+            if (safe == nullptr) return;
+            safe->pluginsButton.setButtonText ("Buscando " + name.upToFirstOccurrenceOf (" ", false, false));
+            safe->setStatus ("Verificando " + name);
+        });
     };
     scanner->onFinished = [safe] (int count, juce::StringArray failed)
     {
@@ -1158,6 +1168,8 @@ void MainComponent::scanPlugins()
                              + (failed.isEmpty() ? juce::String()
                                                  : U (" · não responderam: ") + failed.joinIntoString (", ")));
             juce::ignoreUnused (count);
+            safe->pluginsButton.setButtonText ("Buscar plug-ins");
+            if (safe->settings != nullptr) safe->settings->setValue ("scanComplete", true);
         });
     };
     setStatus (U ("Procurando plug-ins… você pode continuar usando o app."));
@@ -1396,7 +1408,7 @@ void MainComponent::resized()
     place (editButton, 64, 0);
     place (performButton, 94, 14);
     place (midiButton, 70);
-    place (pluginsButton, 118);
+    place (pluginsButton, 132);
     place (audioButton, 104);
     panicButton.setBounds (top.removeFromRight (84));
     top.removeFromRight (8);
