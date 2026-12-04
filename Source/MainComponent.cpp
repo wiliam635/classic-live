@@ -238,15 +238,31 @@ void MainComponent::setVsMode (bool on)
     grabKeyboardFocus();
 }
 
+bool MainComponent::vsReady() const { return vsView->waveformsReady(); }
+
 void MainComponent::showVsDemo()
 {
     auto song = std::make_unique<Song>();
     song->name = U ("Exemplo");
-    for (const char* name : { "Click", "Guia", "Bateria", "Baixo", "Teclados", "Guitarras", "Vocais" })
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("ClassicLiveDemo");
+    folder.createDirectory();
+    juce::Random random (7);
+    for (const char* name : { "Drum", "Bass", "Guitar", "Piano", "Vox", "Outros" })
     {
         auto info = std::make_unique<TrackInfo>();
         info->name = name;
-        if (song->tracks.size() < 2) info->output = route::mono (2);
+        const auto file = folder.getChildFile (juce::String (name) + ".wav");
+        file.deleteFile();
+        juce::AudioBuffer<float> audio (1, 8000 * 30);
+        const int beat = 2000 + 1000 * (int) song->tracks.size();
+        for (int i = 0; i < audio.getNumSamples(); ++i)
+            audio.setSample (0, i, (random.nextFloat() - 0.5f) * 1.6f * std::exp (-3.0f * (float) (i % beat) / (float) beat));
+        std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+        if (stream != nullptr)
+            if (auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions()
+                                  .withSampleRate (8000.0).withNumChannels (1).withBitsPerSample (16)))
+                writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+        info->file = file.getFullPathName();
         song->tracks.push_back (std::move (info));
     }
     engine.concert->songs.push_back (std::move (song));

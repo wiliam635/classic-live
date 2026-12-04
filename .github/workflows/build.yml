@@ -18,7 +18,7 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CL_VERSION: '1.3.0'
+      CL_VERSION: '1.4.0'
     steps:
       - uses: actions/checkout@v4
       - name: Configurar (macOS universal)
@@ -38,6 +38,8 @@ jobs:
           New-Item -ItemType Directory -Force build/screenshots | Out-Null
           $p = Start-Process -FilePath "build/ClassicLive_artefacts/Release/Classic Live.exe" -Wait -PassThru -ArgumentList '--screenshot build/screenshots/windows.png'
           if ($p.ExitCode -ne 0 -or -not (Test-Path build/screenshots/windows.png)) { exit 1 }
+          $p = Start-Process -FilePath "build/ClassicLive_artefacts/Release/Classic Live.exe" -Wait -PassThru -ArgumentList '--screenshot build/screenshots/windows-vs.png --vs'
+          if ($p.ExitCode -ne 0) { exit 1 }
       - name: Abrir o aplicativo e capturar a tela (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -46,6 +48,8 @@ jobs:
           lipo -info "$APP"
           "$APP" --screenshot build/screenshots/macos.png
           test -s build/screenshots/macos.png
+          "$APP" --screenshot build/screenshots/macos-vs.png --vs
+          test -s build/screenshots/macos-vs.png
       - name: Receber o motor de separação
         if: runner.os == 'macOS'
         uses: actions/download-artifact@v4

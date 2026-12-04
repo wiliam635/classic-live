@@ -47,17 +47,12 @@ public:
         songList.setWantsKeyboardFocus (false);
         addAndMakeVisible (songList);
 
-        seek.setSliderStyle (juce::Slider::LinearBar);
-        seek.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        seek.onValueChange = [this] { engine.multitrack.seek (seek.getValue()); };
-        seek.setWantsKeyboardFocus (false);
-        seek.setColour (juce::Slider::textBoxOutlineColourId, colours::line.brighter (0.3f));
-        addAndMakeVisible (seek);
-
+        formats.registerBasicFormats();
+        addAndMakeVisible (ruler);
         view.setViewedComponent (&trackArea, false);
-        view.setScrollBarsShown (false, true);
+        view.setScrollBarsShown (true, false);
         addAndMakeVisible (view);
-        startTimerHz (15);
+        startTimerHz (20);
     }
 
     ~VSView() override { songList.setModel (nullptr); }
@@ -70,7 +65,12 @@ public:
         auto* song = engine.multitrack.song();
         if (song != nullptr)
             for (auto& info : song->tracks)
-                trackArea.addAndMakeVisible (lanes.add (new Lane (*this, *info)));
+            {
+                static const juce::uint32 palette[] { 0xffe0278f, 0xff7a28dc, 0xff0663e6, 0xff02b894,
+                                                      0xff54a81f, 0xffe27a12, 0xffc93a3a };
+                const juce::Colour colour (palette[(size_t) lanes.size() % std::size (palette)]);
+                trackArea.addAndMakeVisible (lanes.add (new Lane (*this, *info, colour)));
+            }
         layoutLanes();
         const int index = songIndex (song);
         if (index >= 0) songList.selectRow (index);
@@ -93,13 +93,21 @@ public:
         else engine.multitrack.play();
     }
 
+    // As ondas são lidas em segundo plano; usado pela captura de tela.
+    bool waveformsReady() const
+    {
+        for (auto* lane : lanes)
+            if (lane->thumbnail.getTotalLength() > 0 && ! lane->thumbnail.isFullyLoaded()) return false;
+        return true;
+    }
+
     // Cria uma música com os arquivos dados.
-    void addSong (const juce::String& name, const juce::Array<juce::File>& files)
+    void addSong (const juce::String& name, const juce::Array<juce::File>& files, bool sortByName = true)
     {
         auto song = std::make_unique<Song>();
         song->name = name;
         auto sorted = files;
-        sorted.sort();
+        if (sortByName) sorted.sort();
         for (auto& f : sorted)
         {
             if (! f.hasFileExtension ("wav;aif;aiff;mp3;flac;ogg;m4a") || f.getFileName().startsWithChar ('.')) continue;
@@ -134,7 +142,7 @@ public:
                     header, juce::Justification::centredRight);
         g.setColour (colours::amber);
         g.setFont (font (13.0f));
-        g.drawText (message, 276, 128, getWidth() - 290, 18, juce::Justification::left);
+        g.drawText (message, 276, 94, getWidth() - 290, 18, juce::Justification::left);
     }
 
     void resized() override
@@ -155,27 +163,87 @@ public:
         playButton.setBounds (transport.removeFromLeft (120));
         transport.removeFromLeft (8);
         stopButton.setBounds (transport.removeFromLeft (160));
-        transport.removeFromLeft (12);
-        seek.setBounds (transport.reduced (0, 6));
-        area.removeFromTop (58);
+        area.removeFromTop (22);
+        auto top = area.removeFromTop (24);
         area.removeFromBottom (10);
         view.setBounds (area);
+        ruler.setBounds (top.withTrimmedLeft (Lane::meterWidth).withTrimmedRight (Lane::panelWidth + view.getScrollBarThickness()));
         layoutLanes();
     }
 
 private:
+    // Posição do cursor em pixels numa faixa de tempo que começa em `left` e tem `width`.
+    int playheadX (int left, int width) const
+    {
+        const double length = engine.multitrack.getLength();
+        return left + (length > 0 ? juce::roundToInt (engine.multitrack.getPosition() / length * width) : 0);
+    }
+
+    void seekTo (int x, int width)
+    {
+        if (width > 0)
+            engine.multitrack.seek (engine.multitrack.getLength() * juce::jlimit (0.0, 1.0, x / (double) width));
+    }
+
+    static juce::String clockText (double s)
+    {
+        return juce::String ((int) s / 60) + ":" + juce::String ((int) s % 60).paddedLeft ('0', 2);
+    }
+
+    // Régua de tempo: clicar ou arrastar muda a posição.
+    struct Ruler : juce::Component
+    {
+        explicit Ruler (VSView& v) : owner (v) {}
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (colours::display);
+            const double length = owner.engine.multitrack.getLength();
+            if (length <= 0) return;
+            double step = 1.0;
+            for (double candidate : { 1.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0 })
+            {
+                step = candidate;
+                if (candidate / length * getWidth() >= 55.0) break;
+            }
+            g.setFont (font (11.0f));
+            for (double t = 0; t < length; t += step)
+            {
+                const int x = juce::roundToInt (t / length * getWidth());
+                g.setColour (colours::line.brighter (0.3f));
+                g.fillRect (x, 12, 1, getHeight() - 12);
+                g.setColour (colours::dim);
+                g.drawText (clockText (t), x + 3, 2, 48, 14, juce::Justification::left);
+            }
+            g.setColour (colours::amber);
+            g.fillRect (owner.playheadX (0, getWidth()) - 1, 0, 2, getHeight());
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { owner.seekTo (e.x, getWidth()); owner.moveCursor(); }
+        void mouseDrag (const juce::MouseEvent& e) override { mouseDown (e); }
+
+        VSView& owner;
+    };
+
+    // Uma linha da linha do tempo: medidor, bloco colorido com a onda e, à direita, o canal.
     struct Lane : juce::Component
     {
-        static constexpr int width = 112;
+        static constexpr int meterWidth = 40, panelWidth = 176, minHeight = 84, maxHeight = 128;
 
-        Lane (VSView& v, TrackInfo& t) : owner (v), info (t)
+        Lane (VSView& v, TrackInfo& t, juce::Colour c)
+            : owner (v), info (t), colour (c), thumbnail (256, v.formats, v.cache)
         {
-            gain.setSliderStyle (juce::Slider::LinearVertical);
-            gain.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 18);
+            thumbnail.setSource (new juce::FileInputSource (juce::File (info.file)));
+            gain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            gain.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            gain.setPopupDisplayEnabled (true, false, &v);
+            gain.setTextValueSuffix (" dB");
             gain.setRange (-60.0, 12.0, 0.1);
             gain.setSkewFactorFromMidPoint (-12.0);
             gain.setDoubleClickReturnValue (true, 0.0);
             gain.setValue (info.gainDb, juce::dontSendNotification);
+            gain.setScrollWheelEnabled (false);   // a roda rola as faixas
+            gain.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xff3fd9c4));
             gain.onValueChange = [this] { info.gainDb = (float) gain.getValue(); };
             for (auto* b : { &mute, &solo })
             {
@@ -186,8 +254,8 @@ private:
             solo.setColour (juce::TextButton::buttonOnColourId, colours::amber);
             mute.setToggleState (info.mute, juce::dontSendNotification);
             solo.setToggleState (info.solo, juce::dontSendNotification);
-            mute.onClick = [this] { info.mute = mute.getToggleState(); };
-            solo.onClick = [this] { info.solo = solo.getToggleState(); };
+            mute.onClick = [this] { info.mute = mute.getToggleState(); owner.repaintLanes(); };
+            solo.onClick = [this] { info.solo = solo.getToggleState(); owner.repaintLanes(); };
             output.setButtonText (route::name (info.output));
             output.setTooltip (U ("Saída de áudio desta faixa"));
             output.setWantsKeyboardFocus (false);
@@ -201,46 +269,107 @@ private:
                     safe->output.setButtonText (route::name (r));
                 }).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (output));
             };
-            for (juce::Component* c : { (juce::Component*) &gain, (juce::Component*) &mute,
-                                        (juce::Component*) &solo, (juce::Component*) &output })
-                addAndMakeVisible (c);
+            for (juce::Component* child : { (juce::Component*) &gain, (juce::Component*) &mute,
+                                            (juce::Component*) &solo, (juce::Component*) &output })
+                addAndMakeVisible (child);
+        }
+
+        juce::Rectangle<int> wave() const
+        {
+            return getLocalBounds().withTrimmedLeft (meterWidth).withTrimmedRight (panelWidth).withTrimmedBottom (3);
+        }
+        juce::Rectangle<int> meters() const { return { 4, 3, meterWidth - 10, getHeight() - 9 }; }
+
+        bool audible() const
+        {
+            bool anySolo = false;
+            for (auto* lane : owner.lanes) anySolo = anySolo || lane->info.solo;
+            return ! info.mute && (! anySolo || info.solo);
         }
 
         void paint (juce::Graphics& g) override
         {
+            auto bars = meters();
+            for (const float peak : { info.peak.load(), info.peakRight.load() })
+            {
+                auto bar = bars.removeFromLeft (meterWidth / 2 - 7).toFloat();
+                bars.removeFromLeft (4);
+                g.setColour (colours::display);
+                g.fillRect (bar);
+                const float db = juce::Decibels::gainToDecibels (peak, -60.0f);
+                g.setColour (db > -1.0f ? colours::red : db > -12.0f ? colours::amber : colours::green);
+                g.fillRect (bar.removeFromBottom (bar.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f)));
+            }
+
+            const auto area = wave();
+            const bool on = audible();
+            g.setColour (on ? colour : colour.withSaturation (0.12f).darker (0.5f));
+            g.fillRect (area);
+            const double length = owner.engine.multitrack.getLength();
+            g.setColour (juce::Colours::black.withAlpha (0.72f));
+            if (thumbnail.getTotalLength() > 0 && length > 0)
+                thumbnail.drawChannel (g, area.reduced (0, 6), 0.0, length, 0, 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.88f));
+            g.setFont (font (22.0f));
+            g.drawText (info.name, area.reduced (8, 3).removeFromTop (26), juce::Justification::centredRight);
+            g.setColour (juce::Colours::white);
+            g.fillRect (owner.playheadX (area.getX(), area.getWidth()) - 1, 0, 2, area.getHeight());
+
             g.setColour (colours::panel);
-            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 7.0f);
-            g.setColour (colours::text);
-            g.setFont (font (13.0f, true));
-            g.drawFittedText (info.name, 6, 6, getWidth() - 12, 34, juce::Justification::centred, 2);
-            g.setColour (colours::display);
-            g.fillRect (meter);
-            const float db = juce::Decibels::gainToDecibels (info.peak.load(), -60.0f);
-            auto level = meter.toFloat();
-            g.setColour (db > -1.0f ? colours::red : colours::green);
-            g.fillRect (level.removeFromBottom (level.getHeight() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f)));
+            g.fillRect (getLocalBounds().removeFromRight (panelWidth - 3).withTrimmedBottom (3));
+            g.setColour (colours::dim);
+            g.setFont (font (11.0f));
+            g.drawText ("Volume", gain.getX(), gain.getBottom(), gain.getWidth(), 14, juce::Justification::centred);
         }
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (8);
-            area.removeFromTop (36);
-            output.setBounds (area.removeFromBottom (24));
-            area.removeFromBottom (6);
-            auto buttons = area.removeFromBottom (24);
-            mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (2, 0));
-            solo.setBounds (buttons.reduced (2, 0));
-            area.removeFromBottom (6);
-            meter = area.removeFromRight (9).withTrimmedBottom (20);
-            gain.setBounds (area);
+            auto panel = getLocalBounds().removeFromRight (panelWidth - 3).withTrimmedBottom (3).reduced (6, 4);
+            gain.setBounds (panel.removeFromLeft (62).withSizeKeepingCentre (62, 68).withTrimmedBottom (14));
+            panel.removeFromLeft (6);
+            panel = panel.withSizeKeepingCentre (panel.getWidth(), 50);
+            auto top = panel.removeFromTop (23);
+            mute.setBounds (top.removeFromLeft (top.getWidth() / 2).reduced (1, 0));
+            solo.setBounds (top.reduced (1, 0));
+            panel.removeFromTop (4);
+            output.setBounds (panel.removeFromTop (22));
         }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (wave().contains (e.getMouseDownPosition())) { owner.seekTo (e.x - meterWidth, wave().getWidth()); owner.moveCursor(); }
+        }
+        void mouseDrag (const juce::MouseEvent& e) override { mouseDown (e); }
 
         VSView& owner;
         TrackInfo& info;
+        const juce::Colour colour;
+        juce::AudioThumbnail thumbnail;
         juce::Slider gain;
         juce::TextButton mute { "M" }, solo { "S" }, output;
-        juce::Rectangle<int> meter;
+        int cursor = 0;
     };
+
+    void repaintLanes() { for (auto* lane : lanes) lane->repaint(); }
+
+    // Redesenha só onde o cursor estava e onde passou a estar, e os medidores.
+    void moveCursor()
+    {
+        for (auto* lane : lanes)
+        {
+            const auto area = lane->wave();
+            const int x = playheadX (area.getX(), area.getWidth());
+            if (x != lane->cursor)
+            {
+                lane->repaint (lane->cursor - 2, 0, 4, lane->getHeight());
+                lane->repaint (x - 2, 0, 4, lane->getHeight());
+                lane->cursor = x;
+            }
+            if (! lane->thumbnail.isFullyLoaded()) lane->repaint (area);
+            lane->repaint (lane->meters());
+        }
+        ruler.repaint();
+    }
 
     int songIndex (const Song* song) const
     {
@@ -271,10 +400,12 @@ private:
 
     void layoutLanes()
     {
-        const int height = juce::jmax (100, view.getHeight() - view.getScrollBarThickness());
-        trackArea.setSize (juce::jmax (1, lanes.size() * Lane::width), height);
+        const int width = juce::jmax (Lane::meterWidth + Lane::panelWidth + 100, view.getWidth() - view.getScrollBarThickness());
+        const int height = juce::jlimit (Lane::minHeight, Lane::maxHeight, view.getHeight() / juce::jmax (1, lanes.size()));
+        trackArea.setSize (width, juce::jmax (1, lanes.size() * height));
         for (int i = 0; i < lanes.size(); ++i)
-            lanes[i]->setBounds (i * Lane::width, 0, Lane::width, height);
+            lanes[i]->setBounds (0, i * height, width, height);
+        ruler.repaint();
     }
 
     void importMenu()
@@ -334,7 +465,7 @@ private:
         refresh();
     }
 
-    // ---- separação de uma música em voz, bateria, baixo e outros ----
+    // ---- separação de uma música em seis faixas ----
     void separate()
     {
         if (job != nullptr)   // o mesmo botão cancela
@@ -351,7 +482,7 @@ private:
         juce::AlertWindow::showAsync (juce::MessageBoxOptions()
                                           .withTitle (U ("Baixar o modelo de separação?"))
                                           .withMessage (U ("Na primeira vez é preciso baixar o modelo (")
-                                                       + (stems::gpuEngine() != juce::File() ? "160" : "84")
+                                                       + juce::String (stems::gpuEngine() != juce::File() ? "110" : "55")
                                                        + U (" MB) de huggingface.co. Depois a separação funciona sem internet."))
                                           .withButton ("Baixar")
                                           .withButton ("Cancelar")
@@ -393,7 +524,10 @@ private:
         if (done->succeeded)
         {
             message.clear();
-            addSong (done->input.getFileNameWithoutExtension(), done->folder.findChildFiles (juce::File::findFiles, false, "*.wav"));
+            juce::Array<juce::File> files;
+            for (auto* name : { "Drum", "Bass", "Guitar", "Piano", "Vox", "Outros" })
+                files.add (done->folder.getChildFile (juce::String (name) + ".wav"));
+            addSong (done->input.getFileNameWithoutExtension(), files, false);
         }
         else
             message = U ("Não foi possível separar esta música.");
@@ -405,17 +539,16 @@ private:
         followJob();
         if (! isShowing()) return;
         playButton.setButtonText (engine.multitrack.isPlaying() ? U ("❚❚ Pausar") : U ("▶ Tocar"));
-        seek.setRange (0.0, juce::jmax (1.0, engine.multitrack.getLength()), 0.01);
-        if (! seek.isMouseButtonDown())
-            seek.setValue (engine.multitrack.getPosition(), juce::dontSendNotification);
-        for (auto* lane : lanes) lane->repaint();
+        moveCursor();
         repaint (0, 0, getWidth(), 60);
     }
 
     Engine& engine;
     juce::TextButton importButton, separateButton, removeButton, playButton, stopButton;
     juce::ListBox songList;
-    juce::Slider seek;
+    juce::AudioFormatManager formats;
+    juce::AudioThumbnailCache cache { 32 };
+    Ruler ruler { *this };
     juce::Viewport view;
     juce::Component trackArea;
     juce::OwnedArray<Lane> lanes;

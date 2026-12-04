@@ -52,7 +52,7 @@ namespace route
 struct TrackInfo
 {
     juce::String name, file;
-    std::atomic<float> gainDb { 0.0f }, peak { 0.0f };
+    std::atomic<float> gainDb { 0.0f }, peak { 0.0f }, peakRight { 0.0f };
     std::atomic<bool> mute { false }, solo { false };
     std::atomic<int> output { route::main };
 };
@@ -172,7 +172,8 @@ public:
             auto& info = *v->info;
             const bool audible = ! info.mute && (! anySolo || info.solo);
             const float gain = audible ? juce::Decibels::decibelsToGain (info.gainDb.load(), -60.0f) : 0.0f;
-            info.peak = juce::jmax (out.getMagnitude (0, n) * gain, info.peak.load() * 0.9f);
+            info.peak = juce::jmax (out.getMagnitude (0, 0, n) * gain, info.peak.load() * 0.9f);
+            info.peakRight = juce::jmax (out.getMagnitude (1, 0, n) * gain, info.peakRight.load() * 0.9f);
             route::add (info.output, out.getReadPointer (0), out.getReadPointer (1), n, gain, mix, direct);
         }
 

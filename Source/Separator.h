@@ -7,8 +7,8 @@
 namespace cl
 {
 // Ordem das faixas devolvidas pelo modelo.
-inline const char* const stemNames[] { "Bateria", "Baixo", "Outros", "Voz" };
-constexpr int numStems = 4;
+inline const char* const stemNames[] { "Drum", "Bass", "Outros", "Vox", "Guitar", "Piano" };
+constexpr int numStems = 6;
 constexpr double separatorRate = 44100.0;
 
 // `left`/`right` em 44,1 kHz. Devolve numStems x 2 canais, ou vazio se o modelo não abrir.

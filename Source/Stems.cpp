@@ -95,7 +95,7 @@ void Job::runGpu (const juce::File& engine)
 
     juce::ChildProcess child;
     // um bloco por vez e sem a passada extra: medido como o ajuste que cabe em 8 GB
-    if (! child.start (juce::StringArray { engine.getFullPathName(), "separate", input.getFullPathName(),
+    if (! child.start (juce::StringArray { engine.getFullPathName(), "separate", input.getFullPathName(), "--model", "htdemucs_6s",
                                            "--cache", model.getFullPathName(), "--batch-size", "1", "--shifts", "0",
                                            "--memory-budget", "2500", "--format", "wav24",
                                            "--output", work.getFullPathName() }, 0))
@@ -108,8 +108,9 @@ void Job::runGpu (const juce::File& engine)
     }
 
     bool ok = ! threadShouldExit() && child.getExitCode() == 0;
-    const std::pair<const char*, const char*> names[] { { "drums", "Bateria" }, { "bass", "Baixo" },
-                                                        { "other", "Outros" }, { "vocals", "Voz" } };
+    const std::pair<const char*, const char*> names[] { { "drums", "Drum" }, { "bass", "Bass" },
+                                                        { "guitar", "Guitar" }, { "piano", "Piano" },
+                                                        { "vocals", "Vox" }, { "other", "Outros" } };
     for (auto& [from, to] : names)
     {
         const auto found = work.findChildFiles (juce::File::findFiles, true, juce::String (from) + ".wav");

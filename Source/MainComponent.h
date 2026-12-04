@@ -27,7 +27,8 @@ public:
     void openFile (const juce::File&);
     void requestQuit (std::function<void()> quit);
     void newDemoConcert();
-    void showVsDemo();     // usado só pelas capturas
+    void showVsDemo();
+    bool vsReady() const;   // ondas carregadas (captura de tela)     // usado só pelas capturas
     void learnStripVolume (int stripIndex);
 
     // usados pelas vistas

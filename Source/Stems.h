@@ -6,11 +6,11 @@
 
 namespace cl::stems
 {
-inline const char* const modelUrl = "https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-4s-f16.bin";
-constexpr juce::int64 modelSize = 83994361;
-inline const char* const modelHash = "72b17c42d308982ddb5069bc3bf48b81a5aac4cb6516e4366c0fa7cef6df0064";
+inline const char* const modelUrl = "https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-6s-f16.bin";
+constexpr juce::int64 modelSize = 54855129;
+inline const char* const modelHash = "09704f4ceae204e56e77d5eefd6ac71d7275be81fd507e6913371d59abcee856";
 
-inline juce::File modelFile (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("htdemucs-4s.bin"); }
+inline juce::File modelFile (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("htdemucs-6s.bin"); }
 inline bool modelReady (const juce::File& f)              { return f.getSize() == modelSize; }
 
 // Motor de GPU (demucs-mlx-swift), só em Apple Silicon com macOS 14+. Vazio nos demais.
@@ -33,7 +33,7 @@ inline juce::File modelFor (const juce::File& dataFolder)
 inline bool installed (const juce::File& dataFolder)
 {
     const auto model = modelFor (dataFolder);
-    return gpuEngine() != juce::File() ? model.getChildFile ("htdemucs.safetensors").existsAsFile() : modelReady (model);
+    return gpuEngine() != juce::File() ? model.getChildFile ("htdemucs_6s.safetensors").existsAsFile() : modelReady (model);
 }
 
 // Processo filho: --separate <musica> <pasta de saida> <modelo>

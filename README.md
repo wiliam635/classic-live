@@ -15,7 +15,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.
 - **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
-- **Separar uma música** (modo VS) em voz, bateria, baixo e outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
+- **Separar uma música** (modo VS) em Drum, Bass, Guitar, Piano, Vox e Outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
 - **Metrônomo** endereçável a qualquer saída da interface.
 - Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.

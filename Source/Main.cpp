@@ -103,7 +103,11 @@ public:
             const auto target = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
             MainComponent view (false);
             view.setSize (1280, 800);
-            if (args.contains ("--vs")) view.showVsDemo();
+            if (args.contains ("--vs"))
+            {
+                view.showVsDemo();
+                for (int i = 0; i < 100 && ! view.vsReady(); ++i) juce::Thread::sleep (50);
+            }
             const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
             juce::FileOutputStream out (target);
             bool ok = out.openedOk();

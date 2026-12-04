@@ -13,7 +13,7 @@ std::vector<std::vector<float>> separateStems (const std::string& modelPath,
 {
     const int total = (int) std::min (left.size(), right.size());
     demucscpp::demucs_model model {};
-    if (total < 1024 || ! demucscpp::load_demucs_model (modelPath, &model) || ! model.is_4sources)
+    if (total < 1024 || ! demucscpp::load_demucs_model (modelPath, &model) || model.is_4sources)
         return {};
 
     // a música é tratada em blocos curtos (memória constante), com sobra dos dois lados para emendar sem estalo
