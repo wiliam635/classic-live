@@ -32,15 +32,22 @@ private:
 class PluginScanner : public juce::Thread
 {
 public:
-    explicit PluginScanner (Host&);
+    // Com `vst3File`, verifica só esse arquivo; sem ele, todos os plug-ins instalados.
+    explicit PluginScanner (Host&, juce::String vst3File = {});
     ~PluginScanner() override;
 
     std::function<void (juce::String)> onProgress;
     std::function<void (int found, juce::StringArray failed)> onFinished;
     void run() override;
 
+    juce::Array<juce::PluginDescription> results;   // ler somente depois de onFinished
+
 private:
+    // falso se o plug-in não respondeu
+    bool scan (juce::AudioPluginFormat&, const juce::String& id);
+
     Host& host;
+    const juce::String singleFile;
 };
 
 //==============================================================================

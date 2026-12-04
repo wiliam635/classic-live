@@ -20,7 +20,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 ## Como usar
 
 1. Abra **Áudio e MIDI** e escolha a interface de áudio e o teclado controlador. No Windows, prefira ASIO.
-2. Clique em **Buscar plug-ins** (uma vez, e depois de instalar plug-ins novos).
+2. Clique em **Buscar plug-ins** (uma vez, e depois de instalar plug-ins novos; os VST3 vêm primeiro). Para um só plug-in, use **+ Instrumento → Abrir arquivo VST3…**.
 3. Crie patches com **+ Patch** e canais com **+ Instrumento** ou **+ Entrada de áudio**.
 4. Clique no nome de um canal para split, transposição e entrada; clique no plug-in para abrir, trocar ou remover.
 5. Para um knob: clique no nome dele → **Atribuir mexendo no plug-in**. Para ligar o controlador: **Aprender controle MIDI**.

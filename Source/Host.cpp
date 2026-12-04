@@ -76,46 +76,63 @@ void Host::createSlot (const juce::PluginDescription& desc, const juce::MemoryBl
 }
 
 //==============================================================================
-PluginScanner::PluginScanner (Host& h) : juce::Thread ("scan"), host (h) {}
-PluginScanner::~PluginScanner() { stopThread (70000); }
+PluginScanner::PluginScanner (Host& h, juce::String file) : juce::Thread ("scan"), host (h), singleFile (std::move (file)) {}
+PluginScanner::~PluginScanner() { stopThread (10000); }
+
+bool PluginScanner::scan (juce::AudioPluginFormat& format, const juce::String& id)
+{
+    const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    juce::TemporaryFile result (".xml");
+    juce::ChildProcess child;
+    if (! child.start (juce::StringArray { self.getFullPathName(), "--scan", format.getName(),
+                                           id, result.getFile().getFullPathName() }, 0))
+        return false;
+
+    // um WaveShell contém centenas de plug-ins e demora bem mais
+    const auto limit = id.containsIgnoreCase ("WaveShell") ? 300000u : 60000u;
+    const auto deadline = juce::Time::getMillisecondCounter() + limit;
+    while (child.isRunning() && juce::Time::getMillisecondCounter() < deadline && ! threadShouldExit())
+        wait (30);
+    if (child.isRunning()) child.kill();
+
+    auto xml = juce::parseXML (result.getFile());
+    if (xml == nullptr) return false;
+    for (auto* e : xml->getChildIterator())
+    {
+        juce::PluginDescription d;
+        if (d.loadFromXml (*e)) { host.known.addType (d); results.add (d); }
+    }
+    return true;
+}
 
 void PluginScanner::run()
 {
-    const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-    int count = 0;
     juce::StringArray failed;
-
+    juce::Array<juce::AudioPluginFormat*> formats;
     for (auto* format : host.formats.getFormats())
+        if (format->getName() == "VST3") formats.insert (0, format);   // VST3 primeiro
+        else formats.add (format);
+
+    for (auto* format : formats)
     {
-        const auto ids = format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false);
+        if (singleFile.isNotEmpty() && format->getName() != "VST3") continue;
+        const auto ids = singleFile.isNotEmpty()
+                             ? juce::StringArray { singleFile }
+                             : format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false);
         for (const auto& id : ids)
         {
             if (threadShouldExit()) return;
-            const auto shortName = format->getNameOfPluginFromIdentifier (id);
-            if (onProgress) onProgress (shortName);
-
-            juce::TemporaryFile result (".xml");
-            juce::ChildProcess child;
-            if (! child.start (juce::StringArray { self.getFullPathName(), "--scan", format->getName(),
-                                                   id, result.getFile().getFullPathName() }, 0))
+            // já está na lista e o arquivo não mudou
+            if (singleFile.isEmpty() && host.known.getTypeForFile (id) != nullptr
+                && host.known.isListingUpToDate (id, *format))
                 continue;
-
-            const auto deadline = juce::Time::getMillisecondCounter() + 60000u;
-            while (child.isRunning() && juce::Time::getMillisecondCounter() < deadline && ! threadShouldExit())
-                wait (30);
-            if (child.isRunning()) child.kill();
-
-            auto xml = juce::parseXML (result.getFile());
-            if (xml == nullptr) { failed.add (shortName); continue; }
-            for (auto* e : xml->getChildIterator())
-            {
-                juce::PluginDescription d;
-                if (d.loadFromXml (*e)) { host.known.addType (d); ++count; }
-            }
+            const auto shortName = format->getNameOfPluginFromIdentifier (id);
+            if (onProgress) onProgress (format->getName() + ": " + shortName);
+            if (! scan (*format, id)) failed.add (shortName);
+            else host.saveKnownList();   // grava a cada plug-in: fechar o app não perde a busca
         }
     }
-    host.saveKnownList();
-    if (onFinished) onFinished (count, failed);
+    if (! threadShouldExit() && onFinished) onFinished (results.size(), failed);
 }
 
 //==============================================================================

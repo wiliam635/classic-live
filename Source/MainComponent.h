@@ -80,6 +80,8 @@ private:
     void fileMenu();
     void midiMenu();
     void scanPlugins();
+    void openVst3File (bool instrument, std::function<void (juce::PluginDescription)>);
+    void scanVst3 (const juce::File&, bool instrument, std::function<void (juce::PluginDescription)>);
     void showAudioSettings();
     void applyController (int cc, int value);
     void learn (const juce::String& target);

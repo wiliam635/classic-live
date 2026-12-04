@@ -37,7 +37,9 @@ public:
 
         if (args.contains ("--scan"))
         {
+           #if JUCE_MAC
             juce::Process::setDockIconVisible (false);
+           #endif
             setApplicationReturnValue (Host::runScanChild (args) ? 0 : 1);
             quit();
             return;

@@ -587,6 +587,7 @@ void MainComponent::choosePlugin (bool instrument, juce::Component& anchorComp,
                                                   : juce::StringArray { "Classic Delay", "Classic Reverb" };
     for (auto& id : internal)
         menu.addItem (id, [chosen, id] { chosen (BuiltIn::describe (id)); });
+    menu.addItem (U ("Abrir arquivo VST3…"), [this, instrument, chosen] { openVst3File (instrument, chosen); });
     menu.addSeparator();
 
     std::map<juce::String, std::vector<juce::PluginDescription>> byMaker;
@@ -606,6 +607,67 @@ void MainComponent::choosePlugin (bool instrument, juce::Component& anchorComp,
     if (byMaker.empty())
         menu.addItem (U ("Buscar plug-ins instalados…"), [this] { scanPlugins(); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
+}
+
+void MainComponent::openVst3File (bool instrument, std::function<void (juce::PluginDescription)> chosen)
+{
+    auto* format = host.formats.getFormat (0);
+    for (auto* f : host.formats.getFormats())
+        if (f->getName() == "VST3") format = f;
+    const auto locations = format->getDefaultLocationsToSearch();
+    chooser = std::make_unique<juce::FileChooser> ("Abrir VST3",
+        locations.getNumPaths() > 0 ? locations[locations.getNumPaths() > 1 ? 1 : 0] : juce::File(), "*.vst3");
+    int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
+   #if JUCE_MAC
+    flags |= juce::FileBrowserComponent::canSelectDirectories;   // no Mac o .vst3 é um pacote
+   #endif
+    chooser->launchAsync (flags, [this, instrument, chosen] (const juce::FileChooser& c)
+    {
+        if (c.getResult().exists()) scanVst3 (c.getResult(), instrument, chosen);
+    });
+}
+
+void MainComponent::scanVst3 (const juce::File& target, bool instrument,
+                              std::function<void (juce::PluginDescription)> chosen)
+{
+    if (scanner != nullptr && scanner->isThreadRunning())
+    {
+        scanner.reset();   // interrompe a busca geral; o que já foi achado está gravado
+        setStatus (U ("Busca interrompida. Clique em “Buscar plug-ins” depois para continuar."));
+    }
+    scanner = std::make_unique<PluginScanner> (host, target.getFullPathName());
+    loading = true;   // bloqueia a tela até a resposta
+    loadingText = "Verificando " + target.getFileName();
+    juce::Component::SafePointer<MainComponent> safe (this);
+    scanner->onFinished = [safe, instrument, chosen, target] (int, juce::StringArray)
+    {
+        juce::MessageManager::callAsync ([safe, instrument, chosen, target]
+        {
+            if (safe == nullptr || safe->scanner == nullptr) return;
+            safe->loading = false;
+            juce::Array<juce::PluginDescription> matching;
+            for (auto& d : safe->scanner->results)
+                if (d.isInstrument == instrument)
+                    matching.add (d);
+
+            if (matching.size() == 1) { chosen (matching.getFirst()); return; }
+            if (matching.size() > 1)   // arquivo com vários plug-ins
+            {
+                juce::PopupMenu menu;
+                for (auto& d : matching)
+                    menu.addItem (d.name, [chosen, d] { chosen (d); });
+                menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (*safe));
+                return;
+            }
+            const auto message = safe->scanner->results.isEmpty()
+                ? U ("O arquivo não respondeu como um plug-in VST3.")
+                : instrument ? U ("Este VST3 é um efeito. Use o botão “+ efeito”.")
+                             : U ("Este VST3 é um instrumento. Use “+ Instrumento”.");
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions::makeOptionsOk (juce::MessageBoxIconType::WarningIcon,
+                                              target.getFileName(), message), nullptr);
+        });
+    };
+    scanner->startThread();
 }
 
 void MainComponent::addChannel (Patch& patch, bool audio)
