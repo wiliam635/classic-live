@@ -1,0 +1,336 @@
+#include "Host.h"
+#include <juce_audio_processors/format/juce_AudioPluginFormatManagerHelpers.h>
+
+namespace cl
+{
+Host::Host()
+{
+    juce::addDefaultFormatsToManager (formats);
+    if (auto xml = juce::parseXML (listFile()))
+        known.recreateFromXml (*xml);
+}
+
+juce::File Host::dataFolder()
+{
+    auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+   #if JUCE_MAC
+    base = base.getChildFile ("Application Support");
+   #endif
+    auto folder = base.getChildFile ("Classic Live");
+    folder.createDirectory();
+    return folder;
+}
+
+void Host::saveKnownList() const
+{
+    if (auto xml = known.createXml())
+        xml->writeTo (listFile());
+}
+
+bool Host::runScanChild (const juce::StringArray& args)
+{
+    const int at = args.indexOf ("--scan");
+    if (at < 0 || args.size() < at + 4) return false;
+
+    juce::AudioPluginFormatManager manager;
+    juce::addDefaultFormatsToManager (manager);
+    for (auto* format : manager.getFormats())
+    {
+        if (format->getName() != args[at + 1]) continue;
+        juce::OwnedArray<juce::PluginDescription> found;
+        format->findAllTypesForFile (found, args[at + 2]);
+        juce::XmlElement xml ("found");
+        for (auto* d : found)
+            xml.addChildElement (d->createXml().release());
+        xml.writeTo (juce::File (args[at + 3]));
+        return true;
+    }
+    return false;
+}
+
+void Host::createSlot (const juce::PluginDescription& desc, const juce::MemoryBlock& state,
+                       double rate, int block, Created callback)
+{
+    auto finish = [desc, state, callback] (std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::String& error)
+    {
+        auto slot = std::make_unique<Slot>();
+        slot->desc = desc;
+        if (plugin != nullptr)
+        {
+            plugin->disableNonMainBuses();
+            if (state.getSize() > 0)
+                plugin->setStateInformation (state.getData(), (int) state.getSize());
+            slot->plugin = std::move (plugin);
+        }
+        else
+            slot->missingState = state;
+        callback (std::move (slot), error);
+    };
+
+    if (desc.pluginFormatName == "Internal")
+    {
+        finish (createBuiltIn (desc.fileOrIdentifier), {});
+        return;
+    }
+    formats.createPluginInstanceAsync (desc, rate, block, finish);
+}
+
+//==============================================================================
+PluginScanner::PluginScanner (Host& h) : juce::Thread ("scan"), host (h) {}
+PluginScanner::~PluginScanner() { stopThread (70000); }
+
+void PluginScanner::run()
+{
+    const auto self = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    int count = 0;
+    juce::StringArray failed;
+
+    for (auto* format : host.formats.getFormats())
+    {
+        const auto ids = format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false);
+        for (const auto& id : ids)
+        {
+            if (threadShouldExit()) return;
+            const auto shortName = format->getNameOfPluginFromIdentifier (id);
+            if (onProgress) onProgress (shortName);
+
+            juce::TemporaryFile result (".xml");
+            juce::ChildProcess child;
+            if (! child.start (juce::StringArray { self.getFullPathName(), "--scan", format->getName(),
+                                                   id, result.getFile().getFullPathName() }, 0))
+                continue;
+
+            const auto deadline = juce::Time::getMillisecondCounter() + 60000u;
+            while (child.isRunning() && juce::Time::getMillisecondCounter() < deadline && ! threadShouldExit())
+                wait (30);
+            if (child.isRunning()) child.kill();
+
+            auto xml = juce::parseXML (result.getFile());
+            if (xml == nullptr) { failed.add (shortName); continue; }
+            for (auto* e : xml->getChildIterator())
+            {
+                juce::PluginDescription d;
+                if (d.loadFromXml (*e)) { host.known.addType (d); ++count; }
+            }
+        }
+    }
+    host.saveKnownList();
+    if (onFinished) onFinished (count, failed);
+}
+
+//==============================================================================
+std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
+{
+    auto e = std::make_unique<juce::XmlElement> ("strip");
+    e->setAttribute ("name", s.name);
+    e->setAttribute ("audio", s.isAudio);
+    e->setAttribute ("input", s.audioInput);
+    e->setAttribute ("stereo", s.audioStereo);
+    e->setAttribute ("gain", (double) s.gainDb.load());
+    e->setAttribute ("pan", (double) s.pan.load());
+    e->setAttribute ("send", (double) s.send.load());
+    e->setAttribute ("mute", s.mute.load());
+    e->setAttribute ("solo", s.solo.load());
+    e->setAttribute ("sustain", s.sustain.load());
+    e->setAttribute ("channel", s.midiChannel.load());
+    e->setAttribute ("keyLow", s.keyLow.load());
+    e->setAttribute ("keyHigh", s.keyHigh.load());
+    e->setAttribute ("velLow", s.velLow.load());
+    e->setAttribute ("velHigh", s.velHigh.load());
+    e->setAttribute ("transpose", s.transpose.load());
+
+    for (auto& slot : s.slots)
+    {
+        auto* x = e->createNewChildElement ("slot");
+        x->setAttribute ("bypass", slot->bypass.load());
+        x->addChildElement (slot->desc.createXml().release());
+        juce::MemoryBlock state;
+        if (slot->plugin != nullptr) slot->plugin->getStateInformation (state);
+        else state = slot->missingState;
+        x->createNewChildElement ("state")->addTextElement (state.toBase64Encoding());
+    }
+    return e;
+}
+
+std::unique_ptr<juce::XmlElement> patchToXml (const Patch& p)
+{
+    auto e = std::make_unique<juce::XmlElement> ("patch");
+    e->setAttribute ("name", p.name);
+    e->setAttribute ("bpm", p.bpm);
+    for (int i = 0; i < numKnobs; ++i)
+    {
+        auto& k = p.knobs[(size_t) i];
+        if (! k.assigned()) continue;
+        auto* x = e->createNewChildElement ("knob");
+        x->setAttribute ("index", i);
+        x->setAttribute ("label", k.label);
+        x->setAttribute ("strip", k.strip);
+        x->setAttribute ("slot", k.slot);
+        x->setAttribute ("param", k.param);
+    }
+    for (auto& s : p.strips)
+        e->addChildElement (stripToXml (*s).release());
+    return e;
+}
+
+std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeIndex, double bpm)
+{
+    auto root = std::make_unique<juce::XmlElement> ("classiclive");
+    root->setAttribute ("version", 1);
+    root->setAttribute ("name", c.name);
+    root->setAttribute ("active", activeIndex);
+    root->setAttribute ("bpm", bpm);
+    root->setAttribute ("master", (double) c.masterDb.load());
+    root->setAttribute ("reverbSize", (double) c.reverbSize.load());
+    root->setAttribute ("reverbDamp", (double) c.reverbDamp.load());
+    root->setAttribute ("reverbLevel", (double) c.reverbLevel.load());
+    for (auto& entry : c.ccMap)
+    {
+        auto* m = root->createNewChildElement ("cc");
+        m->setAttribute ("target", entry.first);
+        m->setAttribute ("number", entry.second);
+    }
+    auto* global = root->createNewChildElement ("global");
+    global->addChildElement (patchToXml (*c.global).release());
+    for (auto& set : c.sets)
+    {
+        auto* s = root->createNewChildElement ("set");
+        s->setAttribute ("name", set->name);
+        for (auto& p : set->patches)
+            s->addChildElement (patchToXml (*p).release());
+    }
+    return root;
+}
+
+//==============================================================================
+namespace
+{
+struct Loader : std::enable_shared_from_this<Loader>
+{
+    struct Pending
+    {
+        Strip* strip;
+        juce::PluginDescription desc;
+        juce::MemoryBlock state;
+        bool bypass;
+    };
+
+    Host* host = nullptr;
+    std::unique_ptr<Concert> concert = std::make_unique<Concert>();
+    std::vector<Pending> pending;
+    size_t next = 0;
+    int activeIndex = 0, block = 512;
+    double rate = 44100, bpm = 120;
+    juce::StringArray problems;
+    std::function<void (juce::String)> progress;
+    std::function<void (std::unique_ptr<Concert>, int, double, juce::StringArray)> done;
+
+    std::unique_ptr<Patch> readPatch (const juce::XmlElement& e)
+    {
+        auto patch = std::make_unique<Patch>();
+        patch->name = e.getStringAttribute ("name", "Patch");
+        patch->bpm = e.getDoubleAttribute ("bpm", 0.0);
+        for (auto* k : e.getChildWithTagNameIterator ("knob"))
+        {
+            const int i = k->getIntAttribute ("index", -1);
+            if (! juce::isPositiveAndBelow (i, numKnobs)) continue;
+            patch->knobs[(size_t) i] = { k->getStringAttribute ("label"), k->getIntAttribute ("strip", -1),
+                                         k->getIntAttribute ("slot", -1), k->getIntAttribute ("param", -1) };
+        }
+        for (auto* x : e.getChildWithTagNameIterator ("strip"))
+        {
+            auto s = std::make_unique<Strip>();
+            s->name = x->getStringAttribute ("name", "Canal");
+            s->isAudio = x->getBoolAttribute ("audio");
+            s->audioInput = x->getIntAttribute ("input");
+            s->audioStereo = x->getBoolAttribute ("stereo");
+            s->gainDb = (float) x->getDoubleAttribute ("gain");
+            s->pan = (float) x->getDoubleAttribute ("pan");
+            s->send = (float) x->getDoubleAttribute ("send");
+            s->mute = x->getBoolAttribute ("mute");
+            s->solo = x->getBoolAttribute ("solo");
+            s->sustain = x->getBoolAttribute ("sustain", true);
+            s->midiChannel = x->getIntAttribute ("channel");
+            s->keyLow = x->getIntAttribute ("keyLow", 0);
+            s->keyHigh = x->getIntAttribute ("keyHigh", 127);
+            s->velLow = x->getIntAttribute ("velLow", 1);
+            s->velHigh = x->getIntAttribute ("velHigh", 127);
+            s->transpose = x->getIntAttribute ("transpose");
+            for (auto* slot : x->getChildWithTagNameIterator ("slot"))
+            {
+                Pending p { s.get(), {}, {}, slot->getBoolAttribute ("bypass") };
+                if (auto* d = slot->getChildByName ("PLUGIN")) p.desc.loadFromXml (*d);
+                if (auto* st = slot->getChildByName ("state")) p.state.fromBase64Encoding (st->getAllSubText());
+                pending.push_back (std::move (p));
+            }
+            patch->strips.push_back (std::move (s));
+        }
+        return patch;
+    }
+
+    void step()
+    {
+        if (next >= pending.size())
+        {
+            done (std::move (concert), activeIndex, bpm, problems);
+            return;
+        }
+        if (progress)
+            progress (pending[next].desc.name + "  (" + juce::String ((int) next + 1) + "/" + juce::String ((int) pending.size()) + ")");
+
+        auto self = shared_from_this();
+        // um plug-in por volta do laço de mensagens, para a tela continuar viva
+        juce::MessageManager::callAsync ([self]
+        {
+            auto& p = self->pending[self->next];
+            self->host->createSlot (p.desc, p.state, self->rate, self->block,
+                                    [self] (std::unique_ptr<Slot> slot, juce::String error)
+            {
+                auto& item = self->pending[self->next];
+                slot->bypass = item.bypass;
+                if (slot->plugin == nullptr)
+                    self->problems.addIfNotAlreadyThere (item.desc.name + (error.isNotEmpty() ? ": " + error : juce::String()));
+                item.strip->slots.push_back (std::move (slot));
+                ++self->next;
+                self->step();
+            });
+        });
+    }
+};
+} // namespace
+
+void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate, int block,
+                  std::function<void (juce::String)> progress,
+                  std::function<void (std::unique_ptr<Concert>, int, double, juce::StringArray)> done)
+{
+    auto loader = std::make_shared<Loader>();
+    loader->host = &host;
+    loader->rate = rate;
+    loader->block = block;
+    loader->progress = std::move (progress);
+    loader->done = std::move (done);
+
+    auto& c = *loader->concert;
+    c.name = xml->getStringAttribute ("name", c.name);
+    c.masterDb = (float) xml->getDoubleAttribute ("master");
+    c.reverbSize = (float) xml->getDoubleAttribute ("reverbSize", 0.7);
+    c.reverbDamp = (float) xml->getDoubleAttribute ("reverbDamp", 0.4);
+    c.reverbLevel = (float) xml->getDoubleAttribute ("reverbLevel", 0.8);
+    loader->activeIndex = xml->getIntAttribute ("active");
+    loader->bpm = xml->getDoubleAttribute ("bpm", 120.0);
+    for (auto* m : xml->getChildWithTagNameIterator ("cc"))
+        c.ccMap[m->getStringAttribute ("target")] = m->getIntAttribute ("number");
+    if (auto* g = xml->getChildByName ("global"))
+        if (auto* p = g->getChildByName ("patch"))
+            c.global = loader->readPatch (*p);
+    for (auto* s : xml->getChildWithTagNameIterator ("set"))
+    {
+        auto set = std::make_unique<Set>();
+        set->name = s->getStringAttribute ("name", "Set");
+        for (auto* p : s->getChildWithTagNameIterator ("patch"))
+            set->patches.push_back (loader->readPatch (*p));
+        c.sets.push_back (std::move (set));
+    }
+    loader->step();
+}
+} // namespace cl

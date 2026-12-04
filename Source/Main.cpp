@@ -1,0 +1,95 @@
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "MainComponent.h"
+
+namespace cl
+{
+class MainWindow : public juce::DocumentWindow
+{
+public:
+    MainWindow() : juce::DocumentWindow ("Classic Live", colours::background, juce::DocumentWindow::allButtons)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (content = new MainComponent (true), true);
+        setResizable (true, false);
+        setResizeLimits (1100, 680, 10000, 10000);
+        const auto screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+        if (screen != nullptr)
+            centreWithSize (juce::jmin (getWidth(), (int) screen->userBounds.getWidth()),
+                            juce::jmin (getHeight(), (int) screen->userBounds.getHeight() - 30));
+        setVisible (true);
+        content->grabKeyboardFocus();
+    }
+
+    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    MainComponent* content = nullptr;
+};
+
+class App : public juce::JUCEApplication
+{
+public:
+    const juce::String getApplicationName() override { return "Classic Live"; }
+    const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
+    bool moreThanOneInstanceAllowed() override { return true; }   // a busca de plug-ins usa outro processo
+
+    void initialise (const juce::String&) override
+    {
+        const auto args = getCommandLineParameterArray();
+
+        if (args.contains ("--scan"))
+        {
+            juce::Process::setDockIconVisible (false);
+            setApplicationReturnValue (Host::runScanChild (args) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (const int at = args.indexOf ("--screenshot"); at >= 0 && at + 1 < args.size())
+        {
+            const auto target = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
+            MainComponent view (false);
+            view.setSize (1280, 800);
+            if (args.contains ("--perform")) view.setPerformMode (true);
+            const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
+            juce::FileOutputStream out (target);
+            bool ok = out.openedOk();
+            if (ok)
+            {
+                out.setPosition (0);
+                out.truncate();
+                ok = juce::PNGImageFormat().writeImageToStream (image, out);
+            }
+            setApplicationReturnValue (ok ? 0 : 1);
+            quit();
+            return;
+        }
+
+        window = std::make_unique<MainWindow>();
+        for (const auto& a : args)
+            if (a.endsWithIgnoreCase (".classiclive") && juce::File::isAbsolutePath (a))
+                window->content->openFile (juce::File (a));
+    }
+
+    void anotherInstanceStarted (const juce::String& line) override
+    {
+        const auto path = line.unquoted();
+        if (window != nullptr && juce::File::isAbsolutePath (path))
+            window->content->openFile (juce::File (path));
+    }
+
+    void systemRequestedQuit() override
+    {
+        if (window != nullptr)
+            window->content->requestQuit ([] { juce::JUCEApplication::quit(); });
+        else
+            quit();
+    }
+
+    void shutdown() override { window.reset(); }
+
+private:
+    std::unique_ptr<MainWindow> window;
+};
+} // namespace cl
+
+using ClassicLiveApp = cl::App;
+START_JUCE_APPLICATION (ClassicLiveApp)

@@ -1,0 +1,124 @@
+#pragma once
+#include "Host.h"
+#include "Theme.h"
+
+namespace cl
+{
+class StripView;
+class KnobView;
+class PerformView;
+
+class MainComponent : public juce::Component,
+                      private juce::ListBoxModel,
+                      private juce::Timer,
+                      private juce::MidiKeyboardState::Listener
+{
+public:
+    // Sem dispositivos (testes e capturas) quando `withDevices` é falso.
+    explicit MainComponent (bool withDevices);
+    ~MainComponent() override;
+
+    Engine engine;
+    Host host;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    void openFile (const juce::File&);
+    void requestQuit (std::function<void()> quit);
+    void newDemoConcert();
+    void setPerformMode (bool);
+
+    // usados pelas vistas
+    void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
+    void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);
+    void showKnobMenu (int knob, juce::Component& anchorComp);
+    juce::AudioProcessorParameter* knobParameter (int knob) const;
+    void openEditor (Slot&, const juce::String& title);
+    void choosePlugin (bool instrument, juce::Component& anchorComp, std::function<void (juce::PluginDescription)>);
+
+private:
+    struct Row { int set; int patch; };   // patch -1 = cabeçalho do set
+
+    int getNumRows() override { return (int) rows.size(); }
+    void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
+    void selectedRowsChanged (int) override;
+    void listBoxItemClicked (int, const juce::MouseEvent&) override;
+    void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override;
+    void timerCallback() override;
+    void handleNoteOn (juce::MidiKeyboardState*, int, int, float) override;
+    void handleNoteOff (juce::MidiKeyboardState*, int, int, float) override;
+
+    void refresh();
+    void rebuildRows();
+    void rebuildMixer();
+    void clearMixer();
+    void selectPatch (Patch*);
+    void selectIndex (int);
+    void step (int delta);
+    int activeIndex() const;
+    Set* setOf (Patch*) const;
+
+    void addPatch();
+    void addSet();
+    void movePatch (int delta);
+    void patchMenu (Set&, Patch*);
+    void addChannel (Patch&, bool audio);
+    void loadSlot (Patch&, Strip&, int index, const juce::PluginDescription&, bool replace);
+    void modify (std::function<void()>);
+    void closeEditors();
+
+    void newConcert();
+    void openDialog();
+    void save (bool saveAs, std::function<void()> then = {});
+    juce::String snapshot() const;
+    void install (std::unique_ptr<Concert>, int index, double bpm);
+    void loadXml (std::unique_ptr<juce::XmlElement>, juce::File);
+    void confirmDiscard (std::function<void()>);
+
+    void fileMenu();
+    void midiMenu();
+    void scanPlugins();
+    void showAudioSettings();
+    void applyController (int cc, int value);
+    void learn (const juce::String& target);
+    void ask (const juce::String& title, const juce::String& initial, std::function<void (juce::String)>);
+    void setStatus (const juce::String&);
+    void saveSettings();
+
+    Theme theme;
+    const bool devicesEnabled;
+    juce::AudioDeviceManager devices;
+    std::unique_ptr<juce::PropertiesFile> settings;
+    std::unique_ptr<PluginScanner> scanner;
+
+    juce::File file;
+    juce::String savedSnapshot, status, learnTarget;
+    std::vector<Row> rows;
+    std::array<int, 128> lastController {};
+    int assigningKnob = -1;
+    std::vector<std::vector<std::vector<float>>> assignBaseline;
+    juce::Array<double> taps;
+    bool loading = false, performing = false, refreshingList = false;
+    juce::String loadingText;
+
+    juce::TextButton fileButton, editButton, performButton, midiButton, pluginsButton, audioButton,
+                     metronomeButton, tapButton, panicButton, keyboardButton,
+                     addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
+    juce::Slider bpmSlider, masterSlider, reverbSizeSlider, reverbLevelSlider;
+    juce::ListBox patchList;
+    juce::OwnedArray<KnobView> knobs;
+    juce::Viewport mixerView;
+    juce::Component mixer;
+    juce::OwnedArray<StripView> strips;
+    juce::MidiKeyboardState keyboardState;
+    juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
+    std::unique_ptr<PerformView> performView;
+    std::unique_ptr<juce::Component> overlay;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::TooltipWindow tooltips { this };
+
+    juce::Rectangle<int> displayArea, masterArea, sidebarArea, statusArea, meterArea;
+};
+} // namespace cl

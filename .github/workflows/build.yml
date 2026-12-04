@@ -1,0 +1,85 @@
+name: Build Classic Live
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CL_VERSION: '1.0.0'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configurar (macOS universal)
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+      - name: Configurar (Windows x64)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -A x64
+      - name: Compilar
+        run: cmake --build build --config Release --parallel 3
+      - name: Testar o motor
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Abrir o aplicativo e capturar a tela (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/screenshots | Out-Null
+          $p = Start-Process -FilePath "build/ClassicLive_artefacts/Release/Classic Live.exe" -Wait -PassThru -ArgumentList '--screenshot build/screenshots/windows.png'
+          if ($p.ExitCode -ne 0 -or -not (Test-Path build/screenshots/windows.png)) { exit 1 }
+      - name: Abrir o aplicativo e capturar a tela (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p build/screenshots
+          APP="build/ClassicLive_artefacts/Release/Classic Live.app/Contents/MacOS/Classic Live"
+          lipo -info "$APP"
+          "$APP" --screenshot build/screenshots/macos.png
+          test -s build/screenshots/macos.png
+      - name: Instalador macOS
+        if: runner.os == 'macOS'
+        run: bash installer/macos.sh "$CL_VERSION"
+      - name: Instalador Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc installer\windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path "build/ClassicLive_artefacts/Release/Classic Live.exe" -DestinationPath "dist/Classic-Live-$env:CL_VERSION-Windows-Portatil.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Classic-Live-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Capturas-${{ runner.os }}
+          path: build/screenshots/*.png
+          if-no-files-found: warn
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Classic-Live-*
+          path: dist
+          merge-multiple: true
+      - name: Publicar versão
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Classic Live $GITHUB_REF_NAME" --generate-notes

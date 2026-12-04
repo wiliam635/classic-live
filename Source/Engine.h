@@ -1,0 +1,169 @@
+#pragma once
+// Modelo do concerto e motor de áudio. Regra de threads: a estrutura (listas) só é
+// alterada na thread de mensagens, com `lock`; o áudio usa tryLock e nunca espera.
+#include <juce_audio_devices/juce_audio_devices.h>
+#include "BuiltIns.h"
+
+namespace cl
+{
+constexpr int numKnobs = 8;
+
+struct Slot
+{
+    juce::PluginDescription desc;
+    std::unique_ptr<juce::AudioPluginInstance> plugin;   // nulo = plug-in ausente
+    juce::MemoryBlock missingState;                      // preservado se o plug-in não abrir
+    std::atomic<bool> bypass { false };
+    juce::AudioBuffer<float> scratch;
+    std::unique_ptr<juce::DocumentWindow> window;        // declarado por último: fecha antes do plug-in
+
+    ~Slot() { window.reset(); }
+};
+
+struct Strip
+{
+    juce::String name;
+    bool isAudio = false;
+    int audioInput = 0;          // primeiro canal de entrada
+    bool audioStereo = false;
+    std::vector<std::unique_ptr<Slot>> slots;   // instrumento: slot 0 é o instrumento
+
+    std::atomic<float> gainDb { 0.0f }, pan { 0.0f }, send { 0.0f }, peak { 0.0f };
+    std::atomic<bool> mute { false }, solo { false }, sustain { true };
+    std::atomic<int> midiChannel { 0 }, keyLow { 0 }, keyHigh { 127 }, velLow { 1 }, velHigh { 127 }, transpose { 0 };
+
+    // somente thread de áudio
+    std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
+    int heldCount = 0;
+    juce::MidiBuffer midi, slotMidi;
+};
+
+struct Knob
+{
+    juce::String label;
+    int strip = -1, slot = -1, param = -1;
+    bool assigned() const { return param >= 0; }
+};
+
+struct Patch
+{
+    juce::String name { "Novo patch" };
+    double bpm = 0.0;            // 0 = mantém o andamento atual
+    std::vector<std::unique_ptr<Strip>> strips;
+    std::array<Knob, numKnobs> knobs;
+
+    // somente thread de áudio
+    juce::int64 releasedSamples = 0, silentSamples = 0;
+};
+
+struct Set
+{
+    juce::String name { "Set" };
+    std::vector<std::unique_ptr<Patch>> patches;
+};
+
+struct Concert
+{
+    juce::String name { "Novo concerto" };
+    std::vector<std::unique_ptr<Set>> sets;
+    std::unique_ptr<Patch> global = std::make_unique<Patch>();   // canais sempre ativos
+    std::atomic<float> masterDb { 0.0f }, reverbSize { 0.7f }, reverbDamp { 0.4f }, reverbLevel { 0.8f };
+    std::map<juce::String, int> ccMap;                            // alvo -> CC
+
+    std::vector<Patch*> allPatches() const
+    {
+        std::vector<Patch*> result;
+        for (auto& s : sets)
+            for (auto& p : s->patches)
+                result.push_back (p.get());
+        return result;
+    }
+};
+
+//==============================================================================
+class Engine : public juce::AudioIODeviceCallback,
+               public juce::MidiInputCallback,
+               public juce::AudioPlayHead
+{
+public:
+    Engine();
+    ~Engine() override;
+
+    juce::CriticalSection lock;
+    std::unique_ptr<Concert> concert;
+    juce::MidiMessageCollector collector;
+
+    // Chamados na thread de mensagens pelas ações MIDI.
+    std::function<void (int)> onProgramChange;
+    std::function<void (int, int)> onMappedController;
+
+    std::atomic<double> bpm { 120.0 };
+    std::atomic<bool> metronome { false };
+    std::atomic<bool> learning { false };      // aprendendo um CC: todo controlador vai para a interface
+    std::atomic<float> masterPeak { 0.0f };
+    std::atomic<int> midiActivity { 0 };
+
+    Patch* activePatch() const { return active.load(); }
+    double sampleRate() const { return rate; }
+    int blockSize() const { return maxBlock; }
+
+    void prepare (double sampleRate, int blockSize);
+    void setConcert (std::unique_ptr<Concert>);
+    void activate (Patch*);
+    void forget (Patch*);        // antes de destruir um patch
+    void panic();
+    void setMappedControllers (const std::map<juce::String, int>&);
+
+    // Acrescenta um slot já instanciado a um canal, preparando-o fora do lock.
+    void prepareSlot (Slot&);
+    void insertSlot (Strip&, int index, std::unique_ptr<Slot>);
+    void removeSlot (Patch&, Strip&, int index);
+    std::unique_ptr<Strip> removeStrip (Patch&, int index);
+    void addStrip (Patch&, std::unique_ptr<Strip>);
+
+    void process (const float* const* input, int numIn, float* const* output, int numOut,
+                  int numSamples, juce::MidiBuffer& midi);
+
+    void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
+                                           const juce::AudioIODeviceCallbackContext&) override;
+    void audioDeviceAboutToStart (juce::AudioIODevice*) override;
+    void audioDeviceStopped() override {}
+    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    juce::Optional<PositionInfo> getPosition() const override;
+
+private:
+    enum class Mode { active, ringing, global };
+
+    void processBlockChunk (const float* const* input, int numIn, int offset, int numSamples,
+                            const juce::MidiBuffer& midi);
+    float processPatch (Patch&, Mode, const float* const* input, int numIn, int offset,
+                        int numSamples, const juce::MidiBuffer& midi);
+    void routeMidi (Strip&, Mode, const juce::MidiBuffer& in, juce::MidiBuffer& out);
+    static void releaseAll (Strip&, juce::MidiBuffer&);
+    static int heldNotes (const Patch&);
+    void flushPatch (Patch&);
+
+    std::atomic<Patch*> active { nullptr };
+    static constexpr int maxRinging = 4;
+    std::array<Patch*, maxRinging> ringing {};
+    std::array<std::atomic<bool>, 128> mapped {};
+    std::atomic<bool> panicRequested { false };
+
+    double rate = 44100.0;
+    int maxBlock = 512;
+    juce::AudioBuffer<float> mix, reverbBus, stripBuffer;
+    juce::Reverb reverb;
+    juce::MidiBuffer chunkMidi, liveMidi;
+
+    // estado dos controladores, repassado ao patch recém-ativado
+    std::array<int, 16> pedalValue {}, bendValue {}, modValue {};
+    std::atomic<bool> sendControllerState { false };
+
+    double beatPosition = 0.0, clickPhase = 0.0;
+    float clickEnv = 0.0f, clickFreq = 1000.0f;
+    juce::int64 samplePosition = 0;
+
+    juce::WeakReference<Engine>::Master masterReference;
+    friend class juce::WeakReference<Engine>;
+};
+} // namespace cl

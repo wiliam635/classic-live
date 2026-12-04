@@ -1,0 +1,17 @@
+#!/bin/bash
+# Uso: installer/macos.sh <versao> [pasta-do-build]
+set -euo pipefail
+VERSION="$1"
+BUILD="${2:-build}"
+APP="$BUILD/ClassicLive_artefacts/Release/Classic Live.app"
+STAGE="$(mktemp -d)"
+mkdir -p dist "$STAGE/root"
+ditto --norsrc "$APP" "$STAGE/root/Classic Live.app"
+codesign --force --deep --sign - "$STAGE/root/Classic Live.app"
+pkgbuild --analyze --root "$STAGE/root" "$STAGE/components.plist"
+plutil -replace 0.BundleIsRelocatable -bool NO "$STAGE/components.plist"
+pkgbuild --root "$STAGE/root" --component-plist "$STAGE/components.plist" \
+  --identifier com.classic.live --version "$VERSION" --install-location /Applications \
+  "dist/Classic-Live-$VERSION-macOS-Universal.pkg"
+ditto -c -k --norsrc --keepParent "$STAGE/root/Classic Live.app" "dist/Classic-Live-$VERSION-macOS-Universal.zip"
+rm -rf "$STAGE"
