@@ -195,6 +195,18 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
     e->setAttribute ("velLow", s.velLow.load());
     e->setAttribute ("velHigh", s.velHigh.load());
     e->setAttribute ("transpose", s.transpose.load());
+    e->setAttribute ("aux", s.isAux);
+    for (int a = 0; a < numAux; ++a)
+        e->setAttribute ("aux" + juce::String (a), (double) s.auxSend[(size_t) a].load());
+    e->setAttribute ("eq", s.eqOn.load());
+    e->setAttribute ("lowCut", (double) s.lowCut.load());
+    e->setAttribute ("low", (double) s.lowDb.load());
+    e->setAttribute ("mid", (double) s.midDb.load());
+    e->setAttribute ("midHz", (double) s.midHz.load());
+    e->setAttribute ("high", (double) s.highDb.load());
+    e->setAttribute ("curve", s.velCurve.load());
+    e->setAttribute ("mod", s.useMod.load());
+    e->setAttribute ("bend", s.useBend.load());
 
     for (auto& slot : s.slots)
     {
@@ -214,6 +226,17 @@ std::unique_ptr<juce::XmlElement> patchToXml (const Patch& p)
     auto e = std::make_unique<juce::XmlElement> ("patch");
     e->setAttribute ("name", p.name);
     e->setAttribute ("bpm", p.bpm);
+    e->setAttribute ("program", p.program);
+    e->setAttribute ("bank", p.bank);
+    e->setAttribute ("transpose", p.transpose.load());
+    e->setAttribute ("beats", p.beats);
+    e->setAttribute ("colour", juce::String::toHexString ((int) p.colour));
+    e->setAttribute ("notes", p.notes);
+    e->setAttribute ("instant", p.instantSilence.load());
+    e->setAttribute ("track", p.track);
+    e->setAttribute ("trackDb", (double) p.trackDb.load());
+    e->setAttribute ("trackLoop", p.trackLoop);
+    e->setAttribute ("trackAuto", p.trackAuto);
     for (int i = 0; i < numKnobs; ++i)
     {
         auto& k = p.knobs[(size_t) i];
@@ -241,12 +264,15 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     root->setAttribute ("reverbSize", (double) c.reverbSize.load());
     root->setAttribute ("reverbDamp", (double) c.reverbDamp.load());
     root->setAttribute ("reverbLevel", (double) c.reverbLevel.load());
-    for (auto& entry : c.ccMap)
+    for (auto& entry : c.mappings)
     {
         auto* m = root->createNewChildElement ("cc");
-        m->setAttribute ("target", entry.first);
-        m->setAttribute ("number", entry.second);
+        m->setAttribute ("target", entry.target);
+        m->setAttribute ("number", entry.cc);
+        m->setAttribute ("low", (double) entry.low);
+        m->setAttribute ("high", (double) entry.high);
     }
+    root->createNewChildElement ("aux")->addChildElement (patchToXml (*c.aux).release());
     auto* global = root->createNewChildElement ("global");
     global->addChildElement (patchToXml (*c.global).release());
     for (auto& set : c.sets)
@@ -287,6 +313,17 @@ struct Loader : std::enable_shared_from_this<Loader>
         auto patch = std::make_unique<Patch>();
         patch->name = e.getStringAttribute ("name", "Patch");
         patch->bpm = e.getDoubleAttribute ("bpm", 0.0);
+        patch->program = e.getIntAttribute ("program", -1);
+        patch->bank = e.getIntAttribute ("bank", -1);
+        patch->transpose = e.getIntAttribute ("transpose");
+        patch->beats = e.getIntAttribute ("beats");
+        patch->colour = (juce::uint32) e.getStringAttribute ("colour").getHexValue32();
+        patch->notes = e.getStringAttribute ("notes");
+        patch->instantSilence = e.getBoolAttribute ("instant");
+        patch->track = e.getStringAttribute ("track");
+        patch->trackDb = (float) e.getDoubleAttribute ("trackDb");
+        patch->trackLoop = e.getBoolAttribute ("trackLoop");
+        patch->trackAuto = e.getBoolAttribute ("trackAuto");
         for (auto* k : e.getChildWithTagNameIterator ("knob"))
         {
             const int i = k->getIntAttribute ("index", -1);
@@ -313,6 +350,18 @@ struct Loader : std::enable_shared_from_this<Loader>
             s->velLow = x->getIntAttribute ("velLow", 1);
             s->velHigh = x->getIntAttribute ("velHigh", 127);
             s->transpose = x->getIntAttribute ("transpose");
+            s->isAux = x->getBoolAttribute ("aux");
+            for (int a = 0; a < numAux; ++a)
+                s->auxSend[(size_t) a] = (float) x->getDoubleAttribute ("aux" + juce::String (a));
+            s->eqOn = x->getBoolAttribute ("eq");
+            s->lowCut = (float) x->getDoubleAttribute ("lowCut", 20.0);
+            s->lowDb = (float) x->getDoubleAttribute ("low");
+            s->midDb = (float) x->getDoubleAttribute ("mid");
+            s->midHz = (float) x->getDoubleAttribute ("midHz", 1000.0);
+            s->highDb = (float) x->getDoubleAttribute ("high");
+            s->velCurve = x->getIntAttribute ("curve");
+            s->useMod = x->getBoolAttribute ("mod", true);
+            s->useBend = x->getBoolAttribute ("bend", true);
             for (auto* slot : x->getChildWithTagNameIterator ("slot"))
             {
                 Pending p { s.get(), {}, {}, slot->getBoolAttribute ("bypass") };
@@ -376,7 +425,11 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     loader->activeIndex = xml->getIntAttribute ("active");
     loader->bpm = xml->getDoubleAttribute ("bpm", 120.0);
     for (auto* m : xml->getChildWithTagNameIterator ("cc"))
-        c.ccMap[m->getStringAttribute ("target")] = m->getIntAttribute ("number");
+        c.mappings.push_back ({ m->getIntAttribute ("number"), m->getStringAttribute ("target"),
+                                (float) m->getDoubleAttribute ("low", 0.0), (float) m->getDoubleAttribute ("high", 1.0) });
+    if (auto* a = xml->getChildByName ("aux"))
+        if (auto* p = a->getChildByName ("patch"))
+            c.aux = loader->readPatch (*p);
     if (auto* g = xml->getChildByName ("global"))
         if (auto* p = g->getChildByName ("patch"))
             c.global = loader->readPatch (*p);

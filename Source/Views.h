@@ -36,13 +36,18 @@ public:
         name.onClick = [this] { owner.showStripMenu (patch, index, name); };
         addAndMakeVisible (name);
 
+        eq.setButtonText (strip.isAux ? "EQ" : "EQ / Sends");
+        eq.setColour (juce::TextButton::buttonColourId, strip.eqOn ? colours::accent.darker (0.8f) : colours::raised);
+        eq.onClick = [this] { owner.showStripPanel (strip, eq); };
+        addAndMakeVisible (eq);
+
         for (int s = 0; s <= (int) strip.slots.size(); ++s)
         {
             auto* b = slots.add (new juce::TextButton());
             if (s < (int) strip.slots.size())
             {
                 auto& slot = *strip.slots[(size_t) s];
-                const bool instrument = ! strip.isAudio && s == 0;
+                const bool instrument = ! strip.isAudio && ! strip.isAux && s == 0;
                 b->setButtonText ((slot.plugin == nullptr ? U ("⚠ ") : juce::String()) + slot.desc.name);
                 b->setColour (juce::TextButton::buttonColourId,
                               slot.plugin == nullptr ? colours::red.darker (0.6f)
@@ -52,7 +57,7 @@ public:
             }
             else
             {
-                b->setButtonText (! strip.isAudio && s == 0 ? U ("+ instrumento") : U ("+ efeito"));
+                b->setButtonText (! strip.isAudio && ! strip.isAux && s == 0 ? U ("+ instrumento") : U ("+ efeito"));
                 b->onClick = [this, s, b] { owner.showSlotMenu (patch, index, s, *b); };
             }
             list.addAndMakeVisible (b);
@@ -109,7 +114,7 @@ public:
         auto area = getLocalBounds().toFloat().reduced (2.0f);
         g.setColour (colours::panel);
         g.fillRoundedRectangle (area, 7.0f);
-        g.setColour (global ? colours::amber : strip.isAudio ? colours::accent : colours::green);
+        g.setColour (strip.isAux ? juce::Colour (0xff9b6dd6) : global ? colours::amber : strip.isAudio ? colours::accent : colours::green);
         g.fillRoundedRectangle (area.removeFromTop (4.0f), 2.0f);
         g.setColour (colours::dim);
         g.setFont (font (10.0f));
@@ -124,12 +129,14 @@ public:
         area.removeFromTop (3);
         name.setBounds (area.removeFromTop (24));
         area.removeFromTop (4);
-        auto slotArea = area.removeFromTop (juce::jlimit (50, maxVisibleSlots * 24, area.getHeight() - 210));
+        auto slotArea = area.removeFromTop (juce::jlimit (26, maxVisibleSlots * 24, area.getHeight() - 232));
         viewport.setBounds (slotArea);
         const int w = slotArea.getWidth() - (slots.size() * 24 > slotArea.getHeight() ? 6 : 0);
         list.setSize (w, slots.size() * 24);
         for (int i = 0; i < slots.size(); ++i)
             slots[i]->setBounds (0, i * 24, w, 22);
+        eq.setBounds (area.removeFromTop (20));
+        area.removeFromTop (3);
         auto row = area.removeFromTop (46);
         send.setBounds (row.removeFromLeft (row.getWidth() / 2).withHeight (36));
         pan.setBounds (row.withHeight (36));
@@ -147,7 +154,7 @@ private:
     const int index;
     Strip& strip;
     const bool global;
-    juce::TextButton name, mute, solo;
+    juce::TextButton name, mute, solo, eq;
     juce::OwnedArray<juce::TextButton> slots;
     juce::Component list;
     juce::Viewport viewport;

@@ -7,6 +7,8 @@
 namespace cl
 {
 constexpr int numKnobs = 8;
+constexpr int numAux = 4;        // canais auxiliares do concerto (sends A–D)
+constexpr int tunerSize = 16384;
 
 struct Slot
 {
@@ -26,13 +28,21 @@ struct Strip
     bool isAudio = false;
     int audioInput = 0;          // primeiro canal de entrada
     bool audioStereo = false;
+    bool isAux = false;
     std::vector<std::unique_ptr<Slot>> slots;   // instrumento: slot 0 é o instrumento
 
     std::atomic<float> gainDb { 0.0f }, pan { 0.0f }, send { 0.0f }, peak { 0.0f };
     std::atomic<bool> mute { false }, solo { false }, sustain { true };
     std::atomic<int> midiChannel { 0 }, keyLow { 0 }, keyHigh { 127 }, velLow { 1 }, velHigh { 127 }, transpose { 0 };
 
+    std::array<std::atomic<float>, numAux> auxSend {};
+    std::atomic<bool> eqOn { false }, useMod { true }, useBend { true };
+    std::atomic<float> lowCut { 20.0f }, lowDb { 0.0f }, midDb { 0.0f }, midHz { 1000.0f }, highDb { 0.0f };
+    std::atomic<int> velCurve { 0 };       // 0 normal, 1 leve, 2 pesada, 3 fixa
+
     // somente thread de áudio
+    juce::IIRFilter filters[2][4];
+    std::array<float, 6> eqCache {};
     std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
     int heldCount = 0;
     juce::MidiBuffer midi, slotMidi;
@@ -52,8 +62,18 @@ struct Patch
     std::vector<std::unique_ptr<Strip>> strips;
     std::array<Knob, numKnobs> knobs;
 
+    int program = -1, bank = -1;          // -1 = pela ordem da lista / qualquer banco
+    std::atomic<int> transpose { 0 };
+    int beats = 0;                        // tempos por compasso; 0 = mantém
+    juce::uint32 colour = 0;
+    juce::String notes, track;            // base de playback (caminho do arquivo)
+    std::atomic<bool> instantSilence { false };
+    std::atomic<float> trackDb { 0.0f };
+    bool trackLoop = false, trackAuto = false;
+
     // somente thread de áudio
     juce::int64 releasedSamples = 0, silentSamples = 0;
+    bool cutting = false;
 };
 
 struct Set
@@ -62,13 +82,30 @@ struct Set
     std::vector<std::unique_ptr<Patch>> patches;
 };
 
+// Um controle MIDI pode ter várias ações; low > high inverte o curso.
+struct Mapping
+{
+    int cc = 0;
+    juce::String target;
+    float low = 0.0f, high = 1.0f;
+};
+
 struct Concert
 {
     juce::String name { "Novo concerto" };
     std::vector<std::unique_ptr<Set>> sets;
     std::unique_ptr<Patch> global = std::make_unique<Patch>();   // canais sempre ativos
     std::atomic<float> masterDb { 0.0f }, reverbSize { 0.7f }, reverbDamp { 0.4f }, reverbLevel { 0.8f };
-    std::map<juce::String, int> ccMap;                            // alvo -> CC
+    std::unique_ptr<Patch> aux = std::make_unique<Patch>();      // um canal por send
+    std::vector<Mapping> mappings;
+
+    std::vector<Patch*> everyPatch() const
+    {
+        auto result = allPatches();
+        result.push_back (global.get());
+        result.push_back (aux.get());
+        return result;
+    }
 
     std::vector<Patch*> allPatches() const
     {
@@ -112,7 +149,26 @@ public:
     void activate (Patch*);
     void forget (Patch*);        // antes de destruir um patch
     void panic();
-    void setMappedControllers (const std::map<juce::String, int>&);
+    void setMappedControllers (const std::vector<Mapping>&);
+
+    // base de playback
+    bool loadTrack (const juce::File&, bool loop);
+    juce::File trackFile() const { return currentTrack; }
+    juce::AudioTransportSource transport;
+    std::atomic<float> trackDb { 0.0f };
+
+    // gravação da saída geral
+    bool startRecording (const juce::File&);
+    void stopRecording();
+    bool isRecording() const { return recording; }
+
+    // afinador
+    std::atomic<int> tunerInput { -1 };          // -1 = desligado
+    std::atomic<bool> tunerMutes { true };
+    void copyTunerSamples (std::vector<float>&) const;
+
+    std::atomic<int> beatsPerBar { 4 };
+    std::atomic<int> bankMsb { 0 }, bankLsb { 0 };
 
     // Acrescenta um slot já instanciado a um canal, preparando-o fora do lock.
     void prepareSlot (Slot&);
@@ -138,7 +194,9 @@ private:
                             const juce::MidiBuffer& midi);
     float processPatch (Patch&, Mode, const float* const* input, int numIn, int offset,
                         int numSamples, const juce::MidiBuffer& midi);
-    void routeMidi (Strip&, Mode, const juce::MidiBuffer& in, juce::MidiBuffer& out);
+    void routeMidi (Strip&, Mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out);
+    void runChain (Strip&, juce::AudioBuffer<float>&, int numSamples);
+    float finishStrip (Strip&, juce::AudioBuffer<float>&, int numSamples, bool audible);
     static void releaseAll (Strip&, juce::MidiBuffer&);
     static int heldNotes (const Patch&);
     void flushPatch (Patch&);
@@ -151,7 +209,18 @@ private:
 
     double rate = 44100.0;
     int maxBlock = 512;
-    juce::AudioBuffer<float> mix, reverbBus, stripBuffer;
+    juce::AudioBuffer<float> mix, reverbBus, stripBuffer, trackBuffer;
+    std::array<juce::AudioBuffer<float>, numAux> auxBus;
+
+    juce::AudioFormatManager audioFormats;
+    juce::TimeSliceThread diskThread { "disco" };
+    std::unique_ptr<juce::AudioFormatReaderSource> trackSource;
+    juce::File currentTrack;
+    juce::CriticalSection recordLock;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
+    std::atomic<bool> recording { false };
+    std::array<std::atomic<float>, tunerSize> tunerRing {};
+    std::atomic<int> tunerWrite { 0 };
     juce::Reverb reverb;
     juce::MidiBuffer chunkMidi, liveMidi;
 

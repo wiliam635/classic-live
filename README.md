@@ -12,6 +12,10 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Split e layer**: faixa de teclado, faixa de intensidade, transposição, canal MIDI e sustain por canal.
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.
+- Até **4 canais auxiliares** com efeitos, sends por canal e **equalizador** em cada canal.
+- **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
+- **Atribuições e mapeamentos**: várias ações por controle, com mínimo, máximo e inversão.
+- **Afinador**, **base de playback** por patch e **gravação** da saída em WAV.
 - **8 knobs** por patch, ligados a parâmetros dos plug-ins e a controles MIDI (aprendizado).
 - **Program change**, pedal ou teclado para trocar de patch; metrônomo, tap tempo e pânico.
 - **Modo Apresentar** com nome do patch em tamanho grande.

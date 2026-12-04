@@ -1,4 +1,5 @@
 #include "Views.h"
+#include "Panels.h"
 
 namespace cl
 {
@@ -6,16 +7,6 @@ namespace
 {
 constexpr int topHeight = 56, sidebarWidth = 250, displayHeight = 236, keyboardHeight = 76, masterWidth = 168;
 const char* const fileSuffix = ".classiclive";
-
-juce::String targetName (const juce::String& t)
-{
-    if (t.startsWith ("knob")) return "Knob " + juce::String (t.substring (4).getIntValue() + 1);
-    if (t.startsWith ("vol"))  return "Volume do canal " + juce::String (t.substring (3).getIntValue() + 1);
-    if (t == "master") return "Volume geral";
-    if (t == "next")   return U ("Próximo patch");
-    if (t == "prev")   return "Patch anterior";
-    return U ("Pânico");
-}
 
 juce::String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
 
@@ -29,6 +20,25 @@ struct Overlay : juce::Component
         g.setFont (font (22.0f, true));
         g.drawFittedText (text, getLocalBounds().reduced (40), juce::Justification::centred, 3);
     }
+};
+
+class ToolWindow : public juce::DocumentWindow
+{
+public:
+    ToolWindow (const juce::String& title, juce::Component* content, std::function<void()> closed)
+        : juce::DocumentWindow (title, colours::panel, juce::DocumentWindow::closeButton), onClose (std::move (closed))
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (content, true);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+    void closeButtonPressed() override
+    {
+        // destrói depois, fora da própria chamada
+        juce::MessageManager::callAsync (onClose);
+    }
+    std::function<void()> onClose;
 };
 
 class EditorWindow : public juce::DocumentWindow
@@ -64,19 +74,14 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     button (editButton, U ("Editar"), [this] { setPerformMode (false); });
     button (performButton, "Apresentar", [this] { setPerformMode (true); });
     button (midiButton, U ("MIDI ▾"), [this] { midiMenu(); });
-    button (pluginsButton, "Buscar plug-ins", [this] { scanPlugins(); });
+    button (toolsButton, U ("Ferramentas ▾"), [this] { toolsMenu(); });
+    button (settingsButton, "Ajustes do patch", [this] { showPatchSettings(); });
+    button (playButton, U ("▶ Base"), [this] { togglePlayback(); });
+    button (addAuxButton, "+ Auxiliar", [this] { addAux(); });
     button (audioButton, U ("Áudio e MIDI"), [this] { showAudioSettings(); });
     button (metronomeButton, U ("Metrônomo"), [this] { engine.metronome = metronomeButton.getToggleState(); });
     metronomeButton.setClickingTogglesState (true);
-    button (tapButton, "Tap", [this]
-    {
-        const double now = juce::Time::getMillisecondCounterHiRes();
-        if (! taps.isEmpty() && now - taps.getLast() > 2000.0) taps.clear();
-        taps.add (now);
-        if (taps.size() > 5) taps.remove (0);
-        if (taps.size() > 1)
-            bpmSlider.setValue (60000.0 * (taps.size() - 1) / (taps.getLast() - taps.getFirst()));
-    });
+    button (tapButton, "Tap", [this] { tap(); });
     button (panicButton, U ("PÂNICO"), [this] { engine.panic(); keyboardState.reset(); });
     panicButton.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.5f));
     button (keyboardButton, "Teclado", [this] { keyboard.setVisible (keyboardButton.getToggleState()); resized(); });
@@ -138,7 +143,7 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     addAndMakeVisible (keyboard);
 
     lastController.fill (0);
-    engine.onProgramChange = [this] (int program) { if (! loading) selectIndex (program); };
+    engine.onProgramChange = [this] (int program) { programChange (program); };
     engine.onMappedController = [this] (int cc, int value) { applyController (cc, value); };
 
     if (devicesEnabled)
@@ -193,6 +198,8 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     scanner.reset();
+    mappingWindow.reset();
+    tunerWindow.reset();
     if (devicesEnabled)
     {
         saveSettings();
@@ -213,6 +220,168 @@ void MainComponent::saveSettings()
         settings->setValue ("audio", xml.get());
     settings->setValue ("lastConcert", file.getFullPathName());
     settings->saveIfNeeded();
+}
+
+void MainComponent::tap()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (! taps.isEmpty() && now - taps.getLast() > 2000.0) taps.clear();
+    taps.add (now);
+    if (taps.size() > 5) taps.remove (0);
+    if (taps.size() > 1)
+        bpmSlider.setValue (60000.0 * (taps.size() - 1) / (taps.getLast() - taps.getFirst()));
+}
+
+//==============================================================================
+void MainComponent::toolsMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem ("Buscar plug-ins", [this] { scanPlugins(); });
+    menu.addSeparator();
+    menu.addItem ("Afinador", [this] { showTuner(); });
+    menu.addItem (U ("Atribuições e mapeamentos MIDI"), [this] { showMappings(); });
+    menu.addSeparator();
+    menu.addItem (U ("Escolher base de playback deste patch…"), [this] { chooseTrack(); });
+    auto* patch = engine.activePatch();
+    menu.addItem ("Remover base deste patch", patch != nullptr && patch->track.isNotEmpty(), false, [this]
+    {
+        if (auto* p = engine.activePatch()) p->track.clear();
+        syncTrack (false);
+    });
+    menu.addSeparator();
+    menu.addItem (engine.isRecording() ? U ("Parar gravação") : U ("Gravar a saída em WAV"), [this] { toggleRecording(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolsButton));
+}
+
+void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
+{
+    showPanel (std::make_unique<StripPanel> (strip, *engine.concert), anchorComp);
+}
+
+// O painel fica dentro da janela e é fechado antes de qualquer canal ou patch ser destruído.
+void MainComponent::showPanel (std::unique_ptr<juce::Component> content, juce::Component& anchorComp)
+{
+    closePanel();
+    panelBox = &juce::CallOutBox::launchAsynchronously (std::move (content),
+                                                        getLocalArea (&anchorComp, anchorComp.getLocalBounds()), this);
+}
+
+void MainComponent::closePanel()
+{
+    if (panelBox != nullptr)
+    {
+        panelBox->setVisible (false);
+        panelBox->dismiss();
+        panelBox = nullptr;
+    }
+}
+
+void MainComponent::showPatchSettings()
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    auto panel = std::make_unique<PatchPanel> (*patch, [safe]
+    {
+        if (safe == nullptr) return;
+        safe->syncTrack (false);
+        safe->patchList.repaint();
+        safe->repaint();
+    });
+    showPanel (std::move (panel), settingsButton);
+}
+
+void MainComponent::showTool (std::unique_ptr<juce::DocumentWindow>& window, const juce::String& title,
+                              juce::Component* content)
+{
+    juce::Component::SafePointer<MainComponent> safe (this);
+    auto* slot = &window;
+    window = std::make_unique<ToolWindow> (title, content, [safe, slot] { if (safe != nullptr) slot->reset(); });
+}
+
+void MainComponent::showMappings()
+{
+    mappingWindow.reset();
+    showTool (mappingWindow, U ("Atribuições e mapeamentos"),
+              new MappingPanel (engine, [this] (juce::String target) { learn (target); }));
+}
+
+void MainComponent::showTuner()
+{
+    tunerWindow.reset();
+    int inputs = 2;
+    if (auto* device = devices.getCurrentAudioDevice())
+        inputs = device->getActiveInputChannels().countNumberOfSetBits();
+    showTool (tunerWindow, "Afinador", new TunerPanel (engine, inputs));
+}
+
+void MainComponent::toggleRecording()
+{
+    if (engine.isRecording())
+    {
+        engine.stopRecording();
+        setStatus (U ("Gravação salva em Documentos › Classic Live"));
+        return;
+    }
+    const auto target = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                            .getChildFile ("Classic Live")
+                            .getChildFile (U ("Gravação ") + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H-%M-%S") + ".wav")
+                            .getNonexistentSibling();
+    setStatus (engine.startRecording (target) ? U ("Gravando: ") + target.getFileName()
+                                              : U ("Não foi possível gravar em ") + target.getFullPathName());
+}
+
+void MainComponent::togglePlayback()
+{
+    if (engine.transport.isPlaying()) { engine.transport.stop(); return; }
+    auto* patch = engine.activePatch();
+    if (patch == nullptr || patch->track.isEmpty()) { chooseTrack(); return; }
+    syncTrack (false);
+    engine.transport.setPosition (0.0);
+    engine.transport.start();
+}
+
+void MainComponent::chooseTrack()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Base de playback",
+        juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.m4a;*.ogg");
+    auto* patch = engine.activePatch();
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this, patch] (const juce::FileChooser& c)
+    {
+        if (! c.getResult().existsAsFile() || patch != engine.activePatch() || patch == nullptr) return;
+        patch->track = c.getResult().getFullPathName();
+        syncTrack (false);
+    });
+}
+
+void MainComponent::syncTrack (bool patchChanged)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    const bool sameFile = patch->track.isNotEmpty() && engine.trackFile() == juce::File (patch->track);
+    const juce::File wanted = patch->track.isEmpty() ? juce::File() : juce::File (patch->track);
+    engine.trackDb = patch->trackDb.load();
+    if (wanted != juce::File() && ! wanted.existsAsFile())
+    {
+        engine.loadTrack ({}, false);
+        setStatus (U ("Base não encontrada: ") + wanted.getFileName());
+        return;
+    }
+    if (! engine.loadTrack (wanted, patch->trackLoop))
+        setStatus (U ("Formato de áudio não suportado: ") + wanted.getFileName());
+    else if (patchChanged && patch->trackAuto && ! sameFile && wanted != juce::File())
+        engine.transport.start();
+}
+
+void MainComponent::addAux()
+{
+    auto& aux = *engine.concert->aux;
+    if ((int) aux.strips.size() >= numAux) { setStatus (U ("Máximo de 4 auxiliares.")); return; }
+    auto strip = std::make_unique<Strip>();
+    strip->isAux = true;
+    strip->name = "Aux " + auxName ((int) aux.strips.size());
+    modify ([this, &aux, &strip] { engine.addStrip (aux, std::move (strip)); });
 }
 
 //==============================================================================
@@ -264,8 +433,10 @@ void MainComponent::newDemoConcert()
 
 void MainComponent::install (std::unique_ptr<Concert> concert, int index, double bpm)
 {
+    closePanel();
     clearMixer();
     closeEditors();
+    mappingWindow.reset();
     assigningKnob = -1;
     engine.setConcert (std::move (concert));
     engine.prepare (engine.sampleRate(), engine.blockSize());
@@ -278,6 +449,8 @@ void MainComponent::install (std::unique_ptr<Concert> concert, int index, double
     auto all = engine.concert->allPatches();
     if (! all.empty())
         engine.activate (all[(size_t) juce::jlimit (0, (int) all.size() - 1, index)]);
+    engine.transport.stop();
+    syncTrack (false);
     refresh();
     savedSnapshot = snapshot();
 }
@@ -311,6 +484,7 @@ void MainComponent::selectPatch (Patch* patch)
     if (patch == nullptr || patch == engine.activePatch()) return;
     assigningKnob = -1;
     engine.activate (patch);
+    syncTrack (true);
     bpmSlider.setValue (engine.bpm, juce::dontSendNotification);
     refresh();
 }
@@ -369,6 +543,10 @@ void MainComponent::rebuildMixer()
     for (int i = 0; i < (int) global.strips.size(); ++i)
         strips.add (new StripView (*this, global, i, true));
 
+    auto& aux = *engine.concert->aux;
+    for (int i = 0; i < (int) aux.strips.size(); ++i)
+        strips.add (new StripView (*this, aux, i, false));
+
     const int height = juce::jmax (100, mixerView.getHeight() - mixerView.getScrollBarThickness());
     mixer.setSize (juce::jmax (1, strips.size() * StripView::width), height);
     for (int i = 0; i < strips.size(); ++i)
@@ -382,6 +560,7 @@ void MainComponent::rebuildMixer()
 // Toda alteração que destrói canais ou slots passa por aqui: as vistas saem antes.
 void MainComponent::modify (std::function<void()> change)
 {
+    closePanel();
     clearMixer();
     assigningKnob = -1;
     change();
@@ -390,9 +569,7 @@ void MainComponent::modify (std::function<void()> change)
 
 void MainComponent::closeEditors()
 {
-    auto patches = engine.concert->allPatches();
-    patches.push_back (engine.concert->global.get());
-    for (auto* patch : patches)
+    for (auto* patch : engine.concert->everyPatch())
         for (auto& strip : patch->strips)
             for (auto& slot : strip->slots)
                 slot->window.reset();
@@ -415,6 +592,11 @@ void MainComponent::paintListBoxItem (int row, juce::Graphics& g, int w, int h, 
     auto* patch = set.patches[(size_t) r.patch].get();
     const bool isActive = patch == engine.activePatch();
     if (isActive) g.fillAll (colours::accent.withAlpha (0.85f));
+    if (patch->colour != 0)
+    {
+        g.setColour (juce::Colour (patch->colour));
+        g.fillRect (0, 2, 5, h - 4);
+    }
     auto all = engine.concert->allPatches();
     const int number = (int) (std::find (all.begin(), all.end(), patch) - all.begin()) + 1;
     g.setColour (isActive ? juce::Colours::white : colours::dim);
@@ -503,6 +685,7 @@ void MainComponent::movePatch (int delta)
 
 void MainComponent::patchMenu (Set& set, Patch* patch)
 {
+    closePanel();
     juce::PopupMenu menu;
     Set* s = &set;
     if (patch != nullptr)
@@ -636,9 +819,9 @@ void MainComponent::scanVst3 (const juce::File& target, bool instrument,
 {
     if (scanner != nullptr && scanner->isThreadRunning())
     {
-        pluginsButton.setButtonText ("Buscar plug-ins");
+        toolsButton.setButtonText (U ("Ferramentas ▾"));
         scanner.reset();   // interrompe a busca geral; o que já foi achado está gravado
-        setStatus (U ("Busca interrompida. Clique em “Buscar plug-ins” depois para continuar."));
+        setStatus (U ("Busca interrompida. Use Ferramentas › Buscar plug-ins para continuar."));
     }
     scanner = std::make_unique<PluginScanner> (host, target.getFullPathName());
     loading = true;   // bloqueia a tela até a resposta
@@ -710,9 +893,7 @@ void MainComponent::loadSlot (Patch&, Strip& strip, int index, const juce::Plugi
                     U ("Não foi possível abrir ") + desc.name, error), nullptr);
                 return;
             }
-            auto patches = safe->engine.concert->allPatches();
-            patches.push_back (safe->engine.concert->global.get());
-            for (auto* patch : patches)
+            for (auto* patch : safe->engine.concert->everyPatch())
                 for (auto& strip : patch->strips)
                     if (strip.get() == target)
                     {
@@ -723,7 +904,7 @@ void MainComponent::loadSlot (Patch&, Strip& strip, int index, const juce::Plugi
                                 // troca no mesmo lugar; os knobs deste slot deixam de valer
                                 safe->engine.removeSlot (*patch, *target, index);
                             }
-                            if (index == 0 && ! target->isAudio && target->name.startsWith ("Canal "))
+                            if (index == 0 && ! target->isAudio && ! target->isAux && target->name.startsWith ("Canal "))
                                 target->name = desc.name;
                             safe->engine.insertSlot (*target, index, std::move (slot));
                         });
@@ -749,7 +930,7 @@ void MainComponent::openEditor (Slot& slot, const juce::String& title)
 void MainComponent::showSlotMenu (Patch& patch, int stripIndex, int slotIndex, juce::Component& anchorComp)
 {
     auto& strip = *patch.strips[(size_t) stripIndex];
-    const bool instrument = ! strip.isAudio && slotIndex == 0;
+    const bool instrument = ! strip.isAudio && ! strip.isAux && slotIndex == 0;
     Patch* p = &patch;
     Strip* s = &strip;
     juce::Component::SafePointer<juce::Component> anchor (&anchorComp);
@@ -808,6 +989,16 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
             inputs.addItem (U ("Estéreo ") + juce::String (i + 1) + "-" + juce::String (i + 2), true,
                             strip.audioStereo && strip.audioInput == i, [s, i] { s->audioInput = i; s->audioStereo = true; });
         menu.addSubMenu (U ("Entrada de áudio"), inputs);
+    }
+
+    if (strip.isAux)
+    {
+        menu.addItem ("Excluir auxiliar", [this, p, stripIndex]
+        {
+            modify ([this, p, stripIndex] { engine.removeStrip (*p, stripIndex); });
+        });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
+        return;
     }
 
     juce::PopupMenu channel;
@@ -940,21 +1131,21 @@ void MainComponent::learn (const juce::String& target)
 void MainComponent::midiMenu()
 {
     juce::PopupMenu menu;
+    menu.addItem (U ("Atribuições e mapeamentos…"), [this] { showMappings(); });
     menu.addSectionHeader (U ("Aprender controle MIDI para…"));
-    juce::StringArray targets { "next", "prev", "master", "panic" };
-    for (int i = 0; i < numKnobs; ++i) targets.add ("knob" + juce::String (i));
-    for (int i = 0; i < 8; ++i) targets.add ("vol" + juce::String (i));
-    for (auto& t : targets)
+    auto& maps = engine.concert->mappings;
+    for (auto& t : mappingTargets())
     {
-        auto found = engine.concert->ccMap.find (t);
-        const auto suffix = found != engine.concert->ccMap.end() ? "   [CC " + juce::String (found->second) + "]" : juce::String();
+        juce::String suffix;
+        for (auto& m : maps)
+            if (m.target == t) suffix = "   [CC " + juce::String (m.cc) + "]";
         menu.addItem (targetName (t) + suffix, [this, t] { learn (t); });
     }
     menu.addSeparator();
     menu.addItem (U ("Cancelar aprendizado"), engine.learning.load(), false, [this] { engine.learning = false; setStatus ({}); });
-    menu.addItem (U ("Apagar todos os mapeamentos"), ! engine.concert->ccMap.empty(), false, [this]
+    menu.addItem (U ("Apagar todos os mapeamentos"), ! maps.empty(), false, [this]
     {
-        engine.concert->ccMap.clear();
+        engine.concert->mappings.clear();
         engine.setMappedControllers ({});
     });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (midiButton));
@@ -963,14 +1154,15 @@ void MainComponent::midiMenu()
 void MainComponent::applyController (int cc, int value)
 {
     if (loading) return;
-    auto& map = engine.concert->ccMap;
+    auto& maps = engine.concert->mappings;
     if (engine.learning)
     {
-        for (auto it = map.begin(); it != map.end();)
-            it = it->second == cc ? map.erase (it) : std::next (it);
-        map[learnTarget] = cc;
+        // a ação passa a ter só este controle; o controle pode ter várias ações
+        for (auto it = maps.begin(); it != maps.end();)
+            it = it->target == learnTarget ? maps.erase (it) : std::next (it);
+        maps.push_back ({ cc, learnTarget, 0.0f, 1.0f });
         engine.learning = false;
-        engine.setMappedControllers (map);
+        engine.setMappedControllers (maps);
         lastController[(size_t) cc] = value;
         setStatus (targetName (learnTarget) + " agora responde ao CC " + juce::String (cc));
         return;
@@ -978,30 +1170,68 @@ void MainComponent::applyController (int cc, int value)
 
     const bool rising = value >= 64 && lastController[(size_t) cc] < 64;
     lastController[(size_t) cc] = value;
-    const float amount = (float) value / 127.0f;
-    const float db = juce::jmap (std::sqrt (amount), -60.0f, 6.0f);
 
-    for (auto& [target, number] : map)
+    const auto actions = maps;   // uma ação pode trocar de patch no meio da lista
+    for (auto& m : actions)
     {
-        if (number != cc) continue;
-        if (target.startsWith ("knob"))
-        {
-            if (auto* p = knobParameter (target.substring (4).getIntValue()))
-                p->setValueNotifyingHost (amount);
-        }
-        else if (target.startsWith ("vol"))
-        {
-            const int i = target.substring (3).getIntValue();
-            if (auto* patch = engine.activePatch())
-                if (i < (int) patch->strips.size())
-                    patch->strips[(size_t) i]->gainDb = db;
-        }
-        else if (target == "master") { engine.concert->masterDb = db; masterSlider.setValue (db, juce::dontSendNotification); }
-        else if (target == "next" && rising) step (1);
-        else if (target == "prev" && rising) step (-1);
-        else if (target == "panic" && rising) engine.panic();
-        return;
+        if (m.cc != cc) continue;
+        const auto& t = m.target;
+        const float amount = m.low + (m.high - m.low) * (float) value / 127.0f;
+        const float db = juce::jmap (std::sqrt (juce::jlimit (0.0f, 1.0f, amount)), -60.0f, 6.0f);
+        const int i = t.retainCharacters ("0123456789").getIntValue();
+        auto* patch = engine.activePatch();
+        Strip* strip = patch != nullptr && i < (int) patch->strips.size() ? patch->strips[(size_t) i].get() : nullptr;
+
+        if (t.startsWith ("knob"))      { if (auto* p = knobParameter (i)) p->setValueNotifyingHost (amount); }
+        else if (t.startsWith ("vol"))  { if (strip != nullptr) strip->gainDb = db; }
+        else if (t.startsWith ("pan"))  { if (strip != nullptr) strip->pan = amount * 2.0f - 1.0f; }
+        else if (t.startsWith ("mute")) { if (strip != nullptr && rising) { strip->mute = ! strip->mute; rebuildMixer(); } }
+        else if (t.startsWith ("solo")) { if (strip != nullptr && rising) { strip->solo = ! strip->solo; rebuildMixer(); } }
+        else if (t.startsWith ("aux"))  { auto& aux = engine.concert->aux->strips; if (i < (int) aux.size()) aux[(size_t) i]->gainDb = db; }
+        else if (t == "master") { engine.concert->masterDb = db; masterSlider.setValue (db, juce::dontSendNotification); }
+        else if (! rising) continue;
+        else if (t == "next") step (1);
+        else if (t == "prev") step (-1);
+        else if (t == "nextSet") stepSet (1);
+        else if (t == "prevSet") stepSet (-1);
+        else if (t == "panic") engine.panic();
+        else if (t == "play") togglePlayback();
+        else if (t == "record") toggleRecording();
+        else if (t == "tap") tap();
+        else if (t == "metronome") { engine.metronome = ! engine.metronome; metronomeButton.setToggleState (engine.metronome, juce::dontSendNotification); }
+        else if (t == "tuner") { if (tunerWindow != nullptr) tunerWindow.reset(); else showTuner(); }
     }
+}
+
+void MainComponent::stepSet (int delta)
+{
+    auto& sets = engine.concert->sets;
+    for (int s = 0; s < (int) sets.size(); ++s)
+        if (sets[(size_t) s].get() == setOf (engine.activePatch()))
+        {
+            const int target = s + delta;
+            if (juce::isPositiveAndBelow (target, (int) sets.size()) && ! sets[(size_t) target]->patches.empty())
+                selectPatch (sets[(size_t) target]->patches.front().get());
+            return;
+        }
+}
+
+void MainComponent::programChange (int program)
+{
+    if (loading) return;
+    auto all = engine.concert->allPatches();
+    const int bank = engine.bankMsb * 128 + engine.bankLsb;
+    bool anyExplicit = false;
+    for (auto* patch : all)
+    {
+        anyExplicit = anyExplicit || patch->program >= 0;
+        if (patch->program == program && (patch->bank < 0 || patch->bank == bank))
+        {
+            selectPatch (patch);
+            return;
+        }
+    }
+    if (! anyExplicit) selectIndex (program);
 }
 
 //==============================================================================
@@ -1155,7 +1385,7 @@ void MainComponent::scanPlugins()
         juce::MessageManager::callAsync ([safe, name]
         {
             if (safe == nullptr) return;
-            safe->pluginsButton.setButtonText ("Buscando " + name.upToFirstOccurrenceOf (" ", false, false));
+            safe->toolsButton.setButtonText ("Buscando " + name.upToFirstOccurrenceOf (" ", false, false));
             safe->setStatus ("Verificando " + name);
         });
     };
@@ -1168,7 +1398,7 @@ void MainComponent::scanPlugins()
                              + (failed.isEmpty() ? juce::String()
                                                  : U (" · não responderam: ") + failed.joinIntoString (", ")));
             juce::ignoreUnused (count);
-            safe->pluginsButton.setButtonText ("Buscar plug-ins");
+            safe->toolsButton.setButtonText (U ("Ferramentas ▾"));
             if (safe->settings != nullptr) safe->settings->setValue ("scanComplete", true);
         });
     };
@@ -1275,6 +1505,9 @@ void MainComponent::timerCallback()
     }
     overlay.reset();
 
+    playButton.setButtonText (engine.transport.isPlaying() ? U ("■ Parar base") : U ("▶ Base"));
+    if (engine.isRecording() && status.isEmpty()) setStatus ("Gravando");
+
     if (assigningKnob >= 0)
         if (auto* patch = engine.activePatch())
         {
@@ -1344,9 +1577,18 @@ void MainComponent::paint (juce::Graphics& g)
     auto d = displayArea;
     g.setColour (colours::display);
     g.fillRoundedRectangle (d.toFloat(), 9.0f);
-    g.setColour (colours::line);
-    g.drawRoundedRectangle (d.toFloat(), 9.0f, 1.0f);
+    auto* shown = engine.activePatch();
+    g.setColour (shown != nullptr && shown->colour != 0 ? juce::Colour (shown->colour) : colours::line);
+    g.drawRoundedRectangle (d.toFloat(), 9.0f, shown != nullptr && shown->colour != 0 ? 2.5f : 1.0f);
+    if (shown != nullptr)
+    {
+        g.setColour (colours::dim);
+        g.setFont (font (12.0f));
+        auto info = juce::Rectangle<int> (d.getRight() - 256, d.getY() + 40, 240, 38);
+        g.drawFittedText (shown->notes, info, juce::Justification::topRight, 2, 1.0f);
+    }
     auto header = d.reduced (16, 8).removeFromTop (70);
+    header.removeFromRight (250);
     auto* patch = engine.activePatch();
     auto* set = setOf (patch);
     g.setColour (colours::dim);
@@ -1378,6 +1620,7 @@ void MainComponent::paint (juce::Graphics& g)
     if (auto* device = devices.getCurrentAudioDevice())
         right = device->getName() + U ("  ·  ") + juce::String (device->getCurrentSampleRate() / 1000.0, 1) + " kHz  ·  "
                 + juce::String (device->getCurrentBufferSizeSamples()) + " amostras  ·  " + right;
+    if (engine.isRecording()) right = U ("● GRAVANDO  ·  ") + right;
     g.drawText (right, statusArea.reduced (10, 0), juce::Justification::centredRight);
     g.drawText (status, statusArea.reduced (30, 0).withTrimmedRight (340), juce::Justification::centredLeft);
 
@@ -1408,7 +1651,7 @@ void MainComponent::resized()
     place (editButton, 64, 0);
     place (performButton, 94, 14);
     place (midiButton, 70);
-    place (pluginsButton, 132);
+    place (toolsButton, 132);
     place (audioButton, 104);
     panicButton.setBounds (top.removeFromRight (84));
     top.removeFromRight (8);
@@ -1450,10 +1693,15 @@ void MainComponent::resized()
     meterArea = m.removeFromRight (14).withTrimmedBottom (20);
     masterSlider.setBounds (m);
 
+    settingsButton.setBounds (displayArea.getRight() - 146, displayArea.getY() + 10, 134, 26);
+    playButton.setBounds (displayArea.getRight() - 252, displayArea.getY() + 10, 100, 26);
+
     auto addRow = area.removeFromBottom (28);
     addInstrumentButton.setBounds (addRow.removeFromLeft (130));
     addRow.removeFromLeft (6);
     addAudioButton.setBounds (addRow.removeFromLeft (160));
+    addRow.removeFromLeft (6);
+    addAuxButton.setBounds (addRow.removeFromLeft (110));
     area.removeFromBottom (6);
     mixerView.setBounds (area);
 

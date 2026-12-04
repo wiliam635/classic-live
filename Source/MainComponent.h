@@ -31,6 +31,7 @@ public:
     void setPerformMode (bool);
 
     // usados pelas vistas
+    void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
     void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);
     void showKnobMenu (int knob, juce::Component& anchorComp);
@@ -57,6 +58,8 @@ private:
     void selectPatch (Patch*);
     void selectIndex (int);
     void step (int delta);
+    void stepSet (int delta);
+    void programChange (int program);
     int activeIndex() const;
     Set* setOf (Patch*) const;
 
@@ -79,6 +82,19 @@ private:
 
     void fileMenu();
     void midiMenu();
+    void toolsMenu();
+    void showPatchSettings();
+    void showPanel (std::unique_ptr<juce::Component>, juce::Component& anchorComp);
+    void closePanel();
+    void showMappings();
+    void showTuner();
+    void showTool (std::unique_ptr<juce::DocumentWindow>&, const juce::String&, juce::Component*);
+    void toggleRecording();
+    void togglePlayback();
+    void chooseTrack();
+    void syncTrack (bool patchChanged);
+    void addAux();
+    void tap();
     void scanPlugins();
     void openVst3File (bool instrument, std::function<void (juce::PluginDescription)>);
     void scanVst3 (const juce::File&, bool instrument, std::function<void (juce::PluginDescription)>);
@@ -105,7 +121,7 @@ private:
     bool loading = false, performing = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton fileButton, editButton, performButton, midiButton, pluginsButton, audioButton,
+    juce::TextButton fileButton, editButton, performButton, midiButton, toolsButton, audioButton, settingsButton, playButton, addAuxButton,
                      metronomeButton, tapButton, panicButton, keyboardButton,
                      addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
     juce::Slider bpmSlider, masterSlider, reverbSizeSlider, reverbLevelSlider;
@@ -120,6 +136,8 @@ private:
     std::unique_ptr<juce::Component> overlay;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::TooltipWindow tooltips { this };
+    juce::Component::SafePointer<juce::CallOutBox> panelBox;
+    std::unique_ptr<juce::DocumentWindow> mappingWindow, tunerWindow;
 
     juce::Rectangle<int> displayArea, masterArea, sidebarArea, statusArea, meterArea;
 };

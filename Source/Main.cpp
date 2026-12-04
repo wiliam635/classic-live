@@ -1,5 +1,6 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
+#include "Panels.h"
 #include <iostream>
 
 namespace cl
@@ -57,6 +58,30 @@ public:
                 juce::MessageManager::callAsync ([this] { quit(); });
             };
             scanner->startThread();
+            return;
+        }
+
+        if (const int at = args.indexOf ("--tools"); at >= 0 && at + 1 < args.size())   // captura das janelas auxiliares
+        {
+            Theme theme;
+            juce::LookAndFeel::setDefaultLookAndFeel (&theme);
+            {
+                Engine engine;
+                engine.concert->mappings = { { 20, "next", 0.0f, 1.0f }, { 74, "knob0", 0.2f, 0.8f }, { 74, "aux0", 1.0f, 0.0f } };
+                MappingPanel mappings (engine, [] (juce::String) {});
+                TunerPanel tuner (engine, 2);
+                const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
+                auto write = [&folder] (juce::Component& c, const char* name)
+                {
+                    auto out = folder.getChildFile (name).createOutputStream();
+                    if (out != nullptr)
+                        juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), *out);
+                };
+                write (mappings, "mapeamentos.png");
+                write (tuner, "afinador.png");
+            }
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+            quit();
             return;
         }
 

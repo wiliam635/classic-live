@@ -1,4 +1,5 @@
 #include "../Source/Host.h"
+#include "../Source/Tuner.h"
 #include <iostream>
 
 using namespace cl;
@@ -170,12 +171,75 @@ int main (int argc, char** argv)
         engine.removeStrip (*a, 1);
     }
 
+    // auxiliar, EQ, transposicao do patch, corte imediato, playback, gravacao e afinador
+    {
+        engine.activate (a);
+        engine.panic();
+        run (engine, 2);
+        strip.gainDb = 0.0f;
+        auto aux = std::make_unique<Strip>();
+        aux->isAux = true;
+        engine.addStrip (*engine.concert->aux, std::move (aux));
+        const float dry = run (engine, 30, on);
+        run (engine, 1, off);
+        engine.panic();
+        run (engine, 2);
+        strip.auxSend[0] = 1.0f;
+        check (run (engine, 30, on) > dry * 1.5f, "send soma o canal auxiliar");
+        strip.auxSend[0] = 0.0f;
+        strip.eqOn = true;
+        strip.lowCut = 600.0f;
+        strip.highDb = -18.0f;
+        check (run (engine, 30) < dry * 1.5f, "equalizador processa sem estourar");
+        strip.eqOn = false;
+        run (engine, 1, off);
+        engine.removeStrip (*engine.concert->aux, 0);
+
+        engine.panic();
+        run (engine, 2);
+        b->instantSilence = true;
+        run (engine, 20, on);
+        engine.activate (b);
+        run (engine, 2);
+        check (run (engine, 20) < 0.0001f, "corte imediato do patch anterior");
+        b->instantSilence = false;
+        engine.activate (a);
+
+        const auto wav = juce::File::createTempFile (".wav");
+        check (engine.startRecording (wav), "gravacao inicia");
+        run (engine, 100, on);
+        engine.stopRecording();
+        run (engine, 1, off);
+        check (wav.getSize() > 48000, "gravacao escreve o arquivo");
+        engine.panic();
+        run (engine, 2);
+        check (engine.loadTrack (wav, false), "base de playback abre");
+        engine.transport.start();
+        juce::Thread::sleep (300);
+        float peak = 0;
+        for (int i = 0; i < 20; ++i) { peak = juce::jmax (peak, run (engine, 4)); juce::Thread::sleep (10); }
+        check (peak > 0.01f, "base de playback soa");
+        engine.transport.stop();
+        engine.loadTrack ({}, false);
+        wav.deleteFile();
+
+        std::vector<float> tone (4096);
+        for (size_t i = 0; i < tone.size(); ++i)
+            tone[i] = (float) (0.5 * std::sin (juce::MathConstants<double>::twoPi * 110.0 * (double) i / 24000.0));
+        check (std::abs (detectPitch (tone, 24000.0) - 110.0) < 0.3, "afinador mede 110 Hz");
+    }
+
     // gravar e abrir
     strip.gainDb = -6.0f;
     strip.transpose = 5;
     a->knobs[0] = { "Brilho", 0, 0, 1 };
     strip.slots[0]->plugin->getParameters()[1]->setValueNotifyingHost (0.25f);
-    engine.concert->ccMap["next"] = 20;
+    engine.concert->mappings.push_back ({ 20, "next", 0.0f, 1.0f });
+    a->program = 7;
+    a->notes = "Introducao";
+    strip.eqOn = true;
+    strip.lowDb = 4.0f;
+    strip.auxSend[0] = 0.5f;
     Strip* missing = a->strips[0].get();
     {
         auto ghost = std::make_unique<Slot>();
@@ -209,7 +273,9 @@ int main (int argc, char** argv)
         auto& s = *all[0]->strips[0];
         check (s.gainDb == -6.0f && s.transpose == 5, "ajustes do canal preservados");
         check (all[0]->knobs[0].label == "Brilho" && all[0]->knobs[0].param == 1, "knob preservado");
-        check (loaded->ccMap["next"] == 20, "mapeamento MIDI preservado");
+        check (loaded->mappings.size() == 1 && loaded->mappings[0].cc == 20, "mapeamento MIDI preservado");
+        check (all[0]->program == 7 && all[0]->notes == "Introducao", "ajustes do patch preservados");
+        check (s.eqOn && s.lowDb == 4.0f && s.auxSend[0] == 0.5f, "EQ e send preservados");
         check (std::abs (s.slots[0]->plugin->getParameters()[1]->getValue() - 0.25f) < 0.001f, "estado do instrumento preservado");
         check (s.slots.size() == 2 && s.slots[1]->plugin == nullptr && s.slots[1]->missingState.getSize() == 3,
                "plug-in ausente mantem o estado");

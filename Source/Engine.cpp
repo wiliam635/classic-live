@@ -5,11 +5,75 @@ namespace cl
 Engine::Engine() : concert (std::make_unique<Concert>())
 {
     bendValue.fill (8192);
+    audioFormats.registerBasicFormats();
+    diskThread.startThread();
     collector.reset (rate);
     prepare (rate, maxBlock);
 }
 
-Engine::~Engine() { masterReference.clear(); }
+Engine::~Engine()
+{
+    masterReference.clear();
+    stopRecording();
+    transport.setSource (nullptr);
+}
+
+bool Engine::loadTrack (const juce::File& file, bool loop)
+{
+    if (file != currentTrack)
+    {
+        transport.stop();
+        transport.setSource (nullptr);
+        trackSource.reset();
+        currentTrack = juce::File();
+        if (file == juce::File()) return true;
+        auto* reader = audioFormats.createReaderFor (file);
+        if (reader == nullptr) return false;
+        const double sourceRate = reader->sampleRate;
+        trackSource = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
+        transport.setSource (trackSource.get(), 65536, &diskThread, sourceRate);
+        currentTrack = file;
+    }
+    if (trackSource != nullptr) trackSource->setLooping (loop);
+    return true;
+}
+
+bool Engine::startRecording (const juce::File& file)
+{
+    stopRecording();
+    file.getParentDirectory().createDirectory();
+    std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+    if (stream == nullptr) return false;
+    juce::WavAudioFormat wav;
+    auto formatWriter = wav.createWriterFor (stream, juce::AudioFormatWriterOptions()
+                                                         .withSampleRate (rate)
+                                                         .withNumChannels (2)
+                                                         .withBitsPerSample (24));
+    if (formatWriter == nullptr) return false;
+    auto threaded = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (formatWriter.release(), diskThread, 1 << 17);
+    const juce::ScopedLock sl (recordLock);
+    writer = std::move (threaded);
+    recording = true;
+    return true;
+}
+
+void Engine::stopRecording()
+{
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+    {
+        const juce::ScopedLock sl (recordLock);
+        old = std::move (writer);
+        recording = false;
+    }
+}
+
+void Engine::copyTunerSamples (std::vector<float>& out) const
+{
+    out.resize (4096);
+    const int end = tunerWrite.load();
+    for (int i = 0; i < (int) out.size(); ++i)
+        out[(size_t) i] = tunerRing[(size_t) ((end - (int) out.size() + i + tunerSize) % tunerSize)].load();
+}
 
 void Engine::prepare (double sr, int block)
 {
@@ -19,17 +83,20 @@ void Engine::prepare (double sr, int block)
     mix.setSize (2, maxBlock);
     reverbBus.setSize (2, maxBlock);
     stripBuffer.setSize (2, maxBlock);
+    trackBuffer.setSize (2, maxBlock);
+    for (auto& bus : auxBus) bus.setSize (2, maxBlock);
+    transport.prepareToPlay (maxBlock, rate);
+    if (recording) stopRecording();
     reverb.setSampleRate (rate);
     reverb.reset();
     collector.reset (rate);
     chunkMidi.ensureSize (4096);
     liveMidi.ensureSize (4096);
 
-    auto patches = concert->allPatches();
-    patches.push_back (concert->global.get());
-    for (auto* patch : patches)
+    for (auto* patch : concert->everyPatch())
         for (auto& strip : patch->strips)
         {
+            strip->eqCache = {};
             strip->midi.ensureSize (4096);
             strip->slotMidi.ensureSize (4096);
             for (auto& slot : strip->slots)
@@ -60,7 +127,7 @@ void Engine::setConcert (std::unique_ptr<Concert> next)
         concert = std::move (next);
         reverb.reset();
     }
-    setMappedControllers (concert->ccMap);
+    setMappedControllers (concert->mappings);
 }
 
 void Engine::activate (Patch* next)
@@ -76,6 +143,7 @@ void Engine::activate (Patch* next)
     if (previous != nullptr)
     {
         previous->releasedSamples = previous->silentSamples = 0;
+        previous->cutting = next != nullptr && next->instantSilence;
         int free = -1;
         for (int i = 0; i < maxRinging; ++i)
             if (ringing[(size_t) i] == nullptr) { free = i; break; }
@@ -93,6 +161,8 @@ void Engine::activate (Patch* next)
     {
         if (! wasRinging) flushPatch (*next);
         if (next->bpm > 0) bpm = next->bpm;
+        if (next->beats > 0) beatsPerBar = next->beats;
+        next->cutting = false;
     }
     active = next;
     sendControllerState = true;
@@ -121,12 +191,12 @@ void Engine::forget (Patch* patch)
 
 void Engine::panic() { panicRequested = true; }
 
-void Engine::setMappedControllers (const std::map<juce::String, int>& map)
+void Engine::setMappedControllers (const std::vector<Mapping>& map)
 {
     for (auto& m : mapped) m = false;
     for (auto& entry : map)
-        if (entry.second >= 0 && entry.second < 128)
-            mapped[(size_t) entry.second] = true;
+        if (entry.cc >= 0 && entry.cc < 128)
+            mapped[(size_t) entry.cc] = true;
 }
 
 void Engine::insertSlot (Strip& strip, int index, std::unique_ptr<Slot> slot)
@@ -134,9 +204,7 @@ void Engine::insertSlot (Strip& strip, int index, std::unique_ptr<Slot> slot)
     prepareSlot (*slot);
     const juce::ScopedLock sl (lock);
     index = juce::jlimit (0, (int) strip.slots.size(), index);
-    auto patches = concert->allPatches();
-    patches.push_back (concert->global.get());
-    for (auto* patch : patches)
+    for (auto* patch : concert->everyPatch())
         for (int s = 0; s < (int) patch->strips.size(); ++s)
             if (patch->strips[(size_t) s].get() == &strip)
                 for (auto& k : patch->knobs)
@@ -172,6 +240,14 @@ std::unique_ptr<Strip> Engine::removeStrip (Patch& patch, int index)
     if (! juce::isPositiveAndBelow (index, (int) patch.strips.size())) return {};
     auto removed = std::move (patch.strips[(size_t) index]);
     patch.strips.erase (patch.strips.begin() + index);
+    if (&patch == concert->aux.get())    // os sends acompanham a nova posição dos auxiliares
+        for (auto* other : concert->everyPatch())
+            for (auto& strip : other->strips)
+            {
+                for (int a = index; a < numAux - 1; ++a)
+                    strip->auxSend[(size_t) a] = strip->auxSend[(size_t) a + 1].load();
+                strip->auxSend[numAux - 1] = 0.0f;
+            }
     for (auto& k : patch.knobs)
     {
         if (k.strip == index) k = {};
@@ -195,6 +271,9 @@ void Engine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessag
 {
     if (m.isActiveSense() || m.isMidiClock()) return;
     ++midiActivity;
+
+    if (m.isController() && m.getControllerNumber() == 0)  bankMsb = m.getControllerValue();
+    if (m.isController() && m.getControllerNumber() == 32) bankLsb = m.getControllerValue();
 
     if (m.isProgramChange() || (m.isController() && (learning || mapped[(size_t) m.getControllerNumber()])))
     {
@@ -231,11 +310,11 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> Engine::getPosition() const
 {
     PositionInfo info;
     info.setBpm (bpm.load());
-    info.setTimeSignature (TimeSignature { 4, 4 });
+    info.setTimeSignature (TimeSignature { beatsPerBar.load(), 4 });
     info.setTimeInSamples (samplePosition);
     info.setTimeInSeconds ((double) samplePosition / rate);
     info.setPpqPosition (beatPosition);
-    info.setPpqPositionOfLastBarStart (std::floor (beatPosition / 4.0) * 4.0);
+    info.setPpqPositionOfLastBarStart (std::floor (beatPosition / beatsPerBar) * beatsPerBar);
     info.setIsPlaying (true);
     return info;
 }
@@ -272,6 +351,20 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
 {
     mix.clear();
     reverbBus.clear();
+    for (auto& bus : auxBus) bus.clear();
+
+    // afinador: guarda a entrada escolhida
+    const int tuned = tunerInput;
+    if (tuned >= 0 && tuned < numIn && input[tuned] != nullptr)
+    {
+        int w = tunerWrite;
+        for (int i = 0; i < n; ++i)
+        {
+            tunerRing[(size_t) w] = input[tuned][offset + i];
+            w = (w + 1) % tunerSize;
+        }
+        tunerWrite = w;
+    }
     const bool doPanic = panicRequested.exchange (false);
 
     for (const auto meta : midi)
@@ -322,6 +415,12 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     {
         if (r == nullptr) continue;
         const float peak = processPatch (*r, Mode::ringing, input, numIn, offset, n, midi);
+        if (r->cutting)
+        {
+            r->cutting = false;
+            r = nullptr;
+            continue;
+        }
         bool pedalDown = false;
         for (int v : pedalValue) pedalDown = pedalDown || v >= 64;
         if (heldNotes (*r) == 0 && ! pedalDown)
@@ -335,6 +434,15 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
             r->releasedSamples = r->silentSamples = 0;
     }
 
+    // canais auxiliares
+    for (int a = 0; a < juce::jmin (numAux, (int) concert->aux->strips.size()); ++a)
+    {
+        auto& strip = *concert->aux->strips[(size_t) a];
+        strip.midi.clear();
+        runChain (strip, auxBus[(size_t) a], n);
+        finishStrip (strip, auxBus[(size_t) a], n, ! strip.mute);
+    }
+
     // reverb de envio do concerto
     juce::Reverb::Parameters params;
     params.roomSize = concert->reverbSize;
@@ -346,6 +454,18 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     for (int ch = 0; ch < 2; ++ch)
         mix.addFrom (ch, 0, reverbBus, ch, 0, n);
 
+    // base de playback
+    {
+        juce::AudioBuffer<float> track (trackBuffer.getArrayOfWritePointers(), 2, n);
+        track.clear();
+        juce::AudioSourceChannelInfo info (&track, 0, n);
+        transport.getNextAudioBlock (info);
+        const float gain = juce::Decibels::decibelsToGain (trackDb.load(), -60.0f);
+        for (int ch = 0; ch < 2; ++ch)
+            mix.addFrom (ch, 0, track, ch, 0, n, gain);
+    }
+    if (tuned >= 0 && tunerMutes) mix.clear();
+
     mix.applyGain (0, n, juce::Decibels::decibelsToGain (concert->masterDb.load(), -60.0f));
 
     // metrônomo e posição do transporte
@@ -356,7 +476,7 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         if (metronome && std::floor (next) != std::floor (beatPosition))
         {
             clickEnv = 0.4f;
-            clickFreq = ((juce::int64) std::floor (next)) % 4 == 0 ? 1760.0f : 1175.0f;
+            clickFreq = ((juce::int64) std::floor (next)) % juce::jmax (1, beatsPerBar.load()) == 0 ? 1760.0f : 1175.0f;
             clickPhase = 0;
         }
         beatPosition = next;
@@ -383,6 +503,10 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         }
     }
     masterPeak = juce::jmax (peak, masterPeak.load() * 0.93f);
+
+    const juce::ScopedTryLock record (recordLock);
+    if (record.isLocked() && writer != nullptr)
+        writer->write (mix.getArrayOfReadPointers(), n);
 }
 
 int Engine::heldNotes (const Patch& patch)
@@ -405,7 +529,7 @@ void Engine::releaseAll (Strip& strip, juce::MidiBuffer& out)
     strip.heldCount = 0;
 }
 
-void Engine::routeMidi (Strip& strip, Mode mode, const juce::MidiBuffer& in, juce::MidiBuffer& out)
+void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out)
 {
     out.clear();
     const int wanted = strip.midiChannel;
@@ -432,14 +556,19 @@ void Engine::routeMidi (Strip& strip, Mode mode, const juce::MidiBuffer& in, juc
             if (mode == Mode::ringing) continue;
             const int note = m.getNoteNumber(), velocity = m.getVelocity();
             if (note < strip.keyLow || note > strip.keyHigh || velocity < strip.velLow || velocity > strip.velHigh) continue;
-            const int sent = note + strip.transpose;
+            const int sent = note + strip.transpose + patchTranspose;
             if (sent < 0 || sent > 127) continue;
             if (held[(size_t) note] != 0)
                 out.addEvent (juce::MidiMessage::noteOff (channel, held[(size_t) note] - 1), meta.samplePosition);
             else
                 ++strip.heldCount;
             held[(size_t) note] = (juce::int16) (sent + 1);
-            out.addEvent (juce::MidiMessage::noteOn (channel, sent, (juce::uint8) velocity), meta.samplePosition);
+            int shaped = velocity;
+            const float v = (float) velocity / 127.0f;
+            if (strip.velCurve == 1)      shaped = juce::roundToInt (std::sqrt (v) * 127.0f);
+            else if (strip.velCurve == 2) shaped = juce::roundToInt (v * v * 127.0f);
+            else if (strip.velCurve == 3) shaped = 100;
+            out.addEvent (juce::MidiMessage::noteOn (channel, sent, (juce::uint8) juce::jlimit (1, 127, shaped)), meta.samplePosition);
         }
         else if (m.isNoteOff())
         {
@@ -455,11 +584,97 @@ void Engine::routeMidi (Strip& strip, Mode mode, const juce::MidiBuffer& in, juc
             if (strip.sustain && (mode != Mode::ringing || m.getControllerValue() < 64))
                 out.addEvent (m, meta.samplePosition);
         }
+        else if ((! strip.useMod && m.isController() && m.getControllerNumber() == 1)
+                 || (! strip.useBend && m.isPitchWheel()))
+            continue;
         else if (mode != Mode::ringing)
             out.addEvent (m, meta.samplePosition);
         else if (m.isAftertouch() || m.isChannelPressure())
             out.addEvent (m, meta.samplePosition);
     }
+}
+
+void Engine::runChain (Strip& strip, juce::AudioBuffer<float>& work, int n)
+{
+    for (auto& slotPtr : strip.slots)
+    {
+        auto& slot = *slotPtr;
+        if (slot.plugin == nullptr) continue;
+        auto& plugin = *slot.plugin;
+        const bool isInstrumentSlot = ! strip.isAudio && ! strip.isAux && &slotPtr == &strip.slots.front();
+        if (slot.bypass && ! isInstrumentSlot) continue;
+
+        const int channels = slot.scratch.getNumChannels();
+        juce::AudioBuffer<float> io (slot.scratch.getArrayOfWritePointers(), channels, n);
+        io.clear();
+        const int ins = plugin.getTotalNumInputChannels(), outs = plugin.getTotalNumOutputChannels();
+        if (ins == 1)
+        {
+            io.addFrom (0, 0, work, 0, 0, n, 0.5f);
+            io.addFrom (0, 0, work, 1, 0, n, 0.5f);
+        }
+        else
+            for (int ch = 0; ch < juce::jmin (2, ins); ++ch)
+                io.copyFrom (ch, 0, work, ch, 0, n);
+
+        strip.slotMidi.clear();
+        strip.slotMidi.addEvents (strip.midi, 0, n, 0);
+        {
+            const juce::ScopedLock callbackLock (plugin.getCallbackLock());
+            if (plugin.isSuspended()) continue;
+            plugin.processBlock (io, strip.slotMidi);
+        }
+
+        if (slot.bypass) { work.clear(); continue; }   // instrumento em bypass: silêncio
+        if (outs <= 0) continue;                        // efeito só de MIDI: mantém o áudio
+        work.copyFrom (0, 0, io, 0, 0, n);
+        work.copyFrom (1, 0, io, outs > 1 ? 1 : 0, 0, n);
+    }
+}
+
+float Engine::finishStrip (Strip& strip, juce::AudioBuffer<float>& work, int n, bool audible)
+{
+    if (strip.eqOn)
+    {
+        const std::array<float, 6> wanted { 1.0f, strip.lowCut, strip.lowDb, strip.midDb, strip.midHz, strip.highDb };
+        if (wanted != strip.eqCache)
+        {
+            strip.eqCache = wanted;
+            const auto gain = [] (float db) { return juce::Decibels::decibelsToGain (db); };
+            const juce::IIRCoefficients c[4] {
+                juce::IIRCoefficients::makeHighPass (rate, wanted[1]),
+                juce::IIRCoefficients::makeLowShelf (rate, 150.0, 0.707, gain (wanted[2])),
+                juce::IIRCoefficients::makePeakFilter (rate, juce::jmin ((double) wanted[4], rate * 0.45), 0.8, gain (wanted[3])),
+                juce::IIRCoefficients::makeHighShelf (rate, 5000.0, 0.707, gain (wanted[5])) };
+            for (auto& channel : strip.filters)
+                for (int i = 0; i < 4; ++i)
+                    channel[i].setCoefficients (c[i]);
+        }
+        for (int ch = 0; ch < 2; ++ch)
+            for (auto& filter : strip.filters[ch])
+                filter.processSamples (work.getWritePointer (ch), n);
+    }
+
+    const float gain = audible ? juce::Decibels::decibelsToGain (strip.gainDb.load(), -60.0f) : 0.0f;
+    const float pan = strip.pan;
+    work.applyGain (0, 0, n, gain * juce::jmin (1.0f, 1.0f - pan));
+    work.applyGain (1, 0, n, gain * juce::jmin (1.0f, 1.0f + pan));
+
+    const float peak = work.getMagnitude (0, n);
+    strip.peak = juce::jmax (std::isfinite (peak) ? peak : 0.0f, strip.peak.load() * 0.93f);
+
+    const float send = strip.send;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        mix.addFrom (ch, 0, work, ch, 0, n);
+        if (send > 0.0f)
+            reverbBus.addFrom (ch, 0, work, ch, 0, n, send);
+        if (! strip.isAux)
+            for (int a = 0; a < numAux; ++a)
+                if (const float amount = strip.auxSend[(size_t) a]; amount > 0.0f)
+                    auxBus[(size_t) a].addFrom (ch, 0, work, ch, 0, n, amount);
+    }
+    return peak;
 }
 
 float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, int numIn, int offset,
@@ -473,7 +688,16 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
     for (auto& stripPtr : patch.strips)
     {
         auto& strip = *stripPtr;
-        routeMidi (strip, mode, midi, strip.midi);
+        routeMidi (strip, mode, mode == Mode::global ? 0 : patch.transpose.load(), midi, strip.midi);
+        if (patch.cutting)
+        {
+            releaseAll (strip, strip.midi);
+            for (int c = 1; c <= 16; ++c)
+            {
+                strip.midi.addEvent (juce::MidiMessage::controllerEvent (c, 64, 0), 0);
+                strip.midi.addEvent (juce::MidiMessage::allSoundOff (c), 0);
+            }
+        }
 
         float* data[2] { stripBuffer.getWritePointer (0), stripBuffer.getWritePointer (1) };
         juce::AudioBuffer<float> work (data, 2, n);
@@ -490,58 +714,9 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
             }
         }
 
-        for (auto& slotPtr : strip.slots)
-        {
-            auto& slot = *slotPtr;
-            if (slot.plugin == nullptr) continue;
-            auto& plugin = *slot.plugin;
-            const bool isInstrumentSlot = ! strip.isAudio && &slotPtr == &strip.slots.front();
-            if (slot.bypass && ! isInstrumentSlot) continue;
-
-            const int channels = slot.scratch.getNumChannels();
-            juce::AudioBuffer<float> io (slot.scratch.getArrayOfWritePointers(), channels, n);
-            io.clear();
-            const int ins = plugin.getTotalNumInputChannels(), outs = plugin.getTotalNumOutputChannels();
-            if (ins == 1)
-            {
-                io.addFrom (0, 0, work, 0, 0, n, 0.5f);
-                io.addFrom (0, 0, work, 1, 0, n, 0.5f);
-            }
-            else
-                for (int ch = 0; ch < juce::jmin (2, ins); ++ch)
-                    io.copyFrom (ch, 0, work, ch, 0, n);
-
-            strip.slotMidi.clear();
-            strip.slotMidi.addEvents (strip.midi, 0, n, 0);
-            {
-                const juce::ScopedLock callbackLock (plugin.getCallbackLock());
-                if (plugin.isSuspended()) continue;
-                plugin.processBlock (io, strip.slotMidi);
-            }
-
-            if (slot.bypass) { work.clear(); continue; }   // instrumento em bypass: silêncio
-            if (outs <= 0) continue;                        // efeito só de MIDI: mantém o áudio
-            work.copyFrom (0, 0, io, 0, 0, n);
-            work.copyFrom (1, 0, io, outs > 1 ? 1 : 0, 0, n);
-        }
-
-        const bool audible = ! strip.mute && (! anySolo || strip.solo);
-        const float gain = audible ? juce::Decibels::decibelsToGain (strip.gainDb.load(), -60.0f) : 0.0f;
-        const float pan = strip.pan;
-        work.applyGain (0, 0, n, gain * juce::jmin (1.0f, 1.0f - pan));
-        work.applyGain (1, 0, n, gain * juce::jmin (1.0f, 1.0f + pan));
-
-        const float peak = work.getMagnitude (0, n);
-        strip.peak = juce::jmax (std::isfinite (peak) ? peak : 0.0f, strip.peak.load() * 0.93f);
-        patchPeak = juce::jmax (patchPeak, peak);
-
-        const float send = strip.send;
-        for (int ch = 0; ch < 2; ++ch)
-        {
-            mix.addFrom (ch, 0, work, ch, 0, n);
-            if (send > 0.0f)
-                reverbBus.addFrom (ch, 0, work, ch, 0, n, send);
-        }
+        runChain (strip, work, n);
+        const bool audible = ! patch.cutting && ! strip.mute && (! anySolo || strip.solo);
+        patchPeak = juce::jmax (patchPeak, finishStrip (strip, work, n, audible));
     }
     return patchPeak;
 }
