@@ -1,6 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
 #include "Panels.h"
+#include "Stems.h"
 #include <iostream>
 
 namespace cl
@@ -43,6 +44,18 @@ public:
             juce::Process::setDockIconVisible (false);
            #endif
             setApplicationReturnValue (Host::runScanChild (args) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (const int at = args.indexOf ("--separate"); at >= 0 && at + 3 < args.size())
+        {
+            juce::Process::setPriority (juce::Process::LowPriority);   // o áudio ao vivo vem primeiro
+           #if JUCE_MAC
+            juce::Process::setDockIconVisible (false);
+           #endif
+            setApplicationReturnValue (stems::runChild (juce::File (args[at + 1]), juce::File (args[at + 2]),
+                                                        juce::File (args[at + 3])) ? 0 : 1);
             quit();
             return;
         }

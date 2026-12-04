@@ -15,6 +15,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.
 - **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
+- **Separar uma música** (modo VS) em voz, bateria, baixo e outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
 - **Metrônomo** endereçável a qualquer saída da interface.
 - Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
@@ -55,6 +56,10 @@ cmake --build build --config Release
 ```bash
 ctest --test-dir build -C Release --output-on-failure
 ```
+
+## Separação de faixas
+
+Em Mac com Apple Silicon (macOS 14+) usa o chip gráfico, com o motor [demucs-mlx-swift](https://github.com/ssmall256/demucs-mlx-swift) (MIT, modelo de 160 MB). No Windows e em Mac Intel roda no processador, bem mais devagar. Nesses, usa [demucs.cpp](https://github.com/sevagh/demucs.cpp) (MIT), [Eigen](https://eigen.tuxfamily.org) (MPL2) e o modelo HTDemucs do projeto Demucs, baixado pelo usuário. O modelo foi treinado com o conjunto MUSDB18, liberado para uso educacional e de pesquisa.
 
 ## Licença
 

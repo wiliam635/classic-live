@@ -2,6 +2,8 @@
 // Tela do modo VS: lista de músicas, transporte e faixas.
 #include "Engine.h"
 #include "Theme.h"
+#include "Host.h"
+#include "Stems.h"
 
 namespace cl
 {
@@ -35,6 +37,7 @@ public:
             addAndMakeVisible (b);
         };
         button (importButton, "Importar multitracks", [this] { importMenu(); });
+        button (separateButton, U ("Separar uma música"), [this] { separate(); });
         button (removeButton, U ("Remover música"), [this] { removeSong(); });
         button (playButton, U ("▶ Tocar"), [this] { toggle(); });
         button (stopButton, U ("■ Voltar ao início"), [this] { engine.multitrack.stop(); engine.multitrack.seek (0); });
@@ -140,6 +143,8 @@ public:
         auto side = area.removeFromLeft (260).reduced (8);
         importButton.setBounds (side.removeFromTop (30));
         removeButton.setBounds (side.removeFromBottom (28));
+        side.removeFromTop (6);
+        separateButton.setBounds (side.removeFromTop (30));
         side.removeFromTop (8);
         side.removeFromBottom (8);
         songList.setBounds (side);
@@ -329,8 +334,75 @@ private:
         refresh();
     }
 
+    // ---- separação de uma música em voz, bateria, baixo e outros ----
+    void separate()
+    {
+        if (job != nullptr)   // o mesmo botão cancela
+        {
+            job.reset();
+            message = U ("Separação cancelada.");
+            separateButton.setButtonText (U ("Separar uma música"));
+            repaint();
+            return;
+        }
+        if (stems::installed (Host::dataFolder())) { chooseSong(); return; }
+
+        juce::Component::SafePointer<VSView> safe (this);
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withTitle (U ("Baixar o modelo de separação?"))
+                                          .withMessage (U ("Na primeira vez é preciso baixar o modelo (")
+                                                       + (stems::gpuEngine() != juce::File() ? "160" : "84")
+                                                       + U (" MB) de huggingface.co. Depois a separação funciona sem internet."))
+                                          .withButton ("Baixar")
+                                          .withButton ("Cancelar")
+                                          .withAssociatedComponent (this),
+                                      [safe] (int result) { if (safe != nullptr && result == 1) safe->chooseSong(); });
+    }
+
+    void chooseSong()
+    {
+        chooser = std::make_unique<juce::FileChooser> (U ("Escolher a música"),
+            juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.wav;*.aif;*.aiff;*.mp3;*.flac;*.ogg;*.m4a");
+        juce::Component::SafePointer<VSView> safe (this);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe] (const juce::FileChooser& c)
+        {
+            if (safe == nullptr || ! c.getResult().existsAsFile() || safe->job != nullptr) return;
+            const auto song = c.getResult();
+            const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+                                    .getChildFile ("Classic Live").getChildFile ("VS")
+                                    .getChildFile (song.getFileNameWithoutExtension()).getNonexistentSibling();
+            safe->job = std::make_unique<stems::Job> (song, folder, stems::modelFor (Host::dataFolder()));
+            safe->job->startThread (juce::Thread::Priority::low);
+        });
+    }
+
+    void followJob()
+    {
+        if (job == nullptr) return;
+        if (! job->finished)
+        {
+            separateButton.setButtonText (U ("Cancelar separação"));
+            message = (job->downloading ? U ("Baixando o modelo… ") : U ("Separando ") + job->input.getFileName() + U ("… "))
+                      + (job->percent < 0 ? juce::String() : juce::String (job->percent.load()) + "%");
+            repaint();
+            return;
+        }
+        const auto done = std::move (job);
+        separateButton.setButtonText (U ("Separar uma música"));
+        if (done->succeeded)
+        {
+            message.clear();
+            addSong (done->input.getFileNameWithoutExtension(), done->folder.findChildFiles (juce::File::findFiles, false, "*.wav"));
+        }
+        else
+            message = U ("Não foi possível separar esta música.");
+        repaint();
+    }
+
     void timerCallback() override
     {
+        followJob();
         if (! isShowing()) return;
         playButton.setButtonText (engine.multitrack.isPlaying() ? U ("❚❚ Pausar") : U ("▶ Tocar"));
         seek.setRange (0.0, juce::jmax (1.0, engine.multitrack.getLength()), 0.01);
@@ -341,7 +413,7 @@ private:
     }
 
     Engine& engine;
-    juce::TextButton importButton, removeButton, playButton, stopButton;
+    juce::TextButton importButton, separateButton, removeButton, playButton, stopButton;
     juce::ListBox songList;
     juce::Slider seek;
     juce::Viewport view;
@@ -349,5 +421,6 @@ private:
     juce::OwnedArray<Lane> lanes;
     juce::String message;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<stems::Job> job;
 };
 } // namespace cl

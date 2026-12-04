@@ -2,8 +2,7 @@ name: Motor de separação (Mac)
 
 on:
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/motor.yml']
+  workflow_call:
 
 permissions:
   contents: read
