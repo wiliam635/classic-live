@@ -5,8 +5,7 @@
 namespace cl
 {
 class StripView;
-class KnobView;
-class PerformView;
+class VSView;
 
 class MainComponent : public juce::Component,
                       private juce::ListBoxModel,
@@ -28,14 +27,14 @@ public:
     void openFile (const juce::File&);
     void requestQuit (std::function<void()> quit);
     void newDemoConcert();
-    void setPerformMode (bool);
+    void showVsDemo();     // usado só pelas capturas
+    void learnStripVolume (int stripIndex);
 
     // usados pelas vistas
+    int outputCount() const;
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
     void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);
-    void showKnobMenu (int knob, juce::Component& anchorComp);
-    juce::AudioProcessorParameter* knobParameter (int knob) const;
     void openEditor (Slot&, const juce::String& title);
     void choosePlugin (bool instrument, juce::Component& anchorComp, std::function<void (juce::PluginDescription)>);
 
@@ -87,6 +86,8 @@ private:
     void showPanel (std::unique_ptr<juce::Component>, juce::Component& anchorComp);
     void closePanel();
     void showMappings();
+    void setVsMode (bool);
+    void clickMenu();
     void showTuner();
     void showTool (std::unique_ptr<juce::DocumentWindow>&, const juce::String&, juce::Component*);
     void toggleRecording();
@@ -115,26 +116,23 @@ private:
     juce::String savedSnapshot, status, learnTarget;
     std::vector<Row> rows;
     std::array<int, 128> lastController {};
-    int assigningKnob = -1;
-    std::vector<std::vector<std::vector<float>>> assignBaseline;
     juce::Array<double> taps;
-    bool loading = false, performing = false, refreshingList = false;
+    bool loading = false, vsMode = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton fileButton, editButton, performButton, midiButton, toolsButton, audioButton, settingsButton, playButton, addAuxButton,
+    juce::TextButton fileButton, midiButton, toolsButton, audioButton, stageButton, vsButton, clickButton, settingsButton, playButton, addAuxButton,
                      metronomeButton, tapButton, panicButton, keyboardButton,
                      addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
-    juce::Slider bpmSlider, masterSlider, reverbSizeSlider, reverbLevelSlider;
+    juce::Slider bpmSlider, masterSlider;
     juce::ListBox patchList;
-    juce::OwnedArray<KnobView> knobs;
     juce::Viewport mixerView;
     juce::Component mixer;
     juce::OwnedArray<StripView> strips;
     juce::MidiKeyboardState keyboardState;
     juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
-    std::unique_ptr<PerformView> performView;
     std::unique_ptr<juce::Component> overlay;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<VSView> vsView;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
     std::unique_ptr<juce::DocumentWindow> mappingWindow, tunerWindow;

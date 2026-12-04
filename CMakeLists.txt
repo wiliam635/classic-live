@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-project(ClassicLive VERSION 1.1.0 LANGUAGES C CXX)
+project(ClassicLive VERSION 1.2.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC OBJCXX)
 endif()
@@ -35,7 +35,7 @@ set(CLASSIC_DEFINITIONS
     JUCE_ASIO=1
     JUCE_WASAPI=1
     JUCE_DIRECTSOUND=1)
-set(CLASSIC_LIBRARIES juce::juce_audio_utils juce::juce_audio_processors juce::juce_dsp
+set(CLASSIC_LIBRARIES juce::juce_audio_utils juce::juce_audio_processors
     juce::juce_recommended_config_flags)
 
 target_sources(ClassicLive PRIVATE ${CLASSIC_SOURCES} Source/Main.cpp Source/MainComponent.cpp)

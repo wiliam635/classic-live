@@ -1,11 +1,12 @@
 #include "Views.h"
 #include "Panels.h"
+#include "VSView.h"
 
 namespace cl
 {
 namespace
 {
-constexpr int topHeight = 56, sidebarWidth = 250, displayHeight = 236, keyboardHeight = 76, masterWidth = 168;
+constexpr int topHeight = 56, sidebarWidth = 250, displayHeight = 92, keyboardHeight = 76, masterWidth = 168;
 const char* const fileSuffix = ".classiclive";
 
 juce::String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
@@ -71,8 +72,11 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     };
 
     button (fileButton, U ("Concerto ▾"), [this] { fileMenu(); });
-    button (editButton, U ("Editar"), [this] { setPerformMode (false); });
-    button (performButton, "Apresentar", [this] { setPerformMode (true); });
+    button (stageButton, "Palco", [this] { setVsMode (false); });
+    button (vsButton, "VS", [this] { setVsMode (true); });
+    stageButton.setToggleState (true, juce::dontSendNotification);
+    button (clickButton, U ("▾"), [this] { clickMenu(); });
+    clickButton.setTooltip (U ("Saída e volume do metrônomo"));
     button (midiButton, U ("MIDI ▾"), [this] { midiMenu(); });
     button (toolsButton, U ("Ferramentas ▾"), [this] { toolsMenu(); });
     button (settingsButton, "Ajustes do patch", [this] { showPatchSettings(); });
@@ -87,7 +91,6 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     button (keyboardButton, "Teclado", [this] { keyboard.setVisible (keyboardButton.getToggleState()); resized(); });
     keyboardButton.setClickingTogglesState (true);
     keyboardButton.setToggleState (true, juce::dontSendNotification);
-    editButton.setToggleState (true, juce::dontSendNotification);
 
     button (addPatchButton, "+ Patch", [this] { addPatch(); });
     button (addSetButton, "+ Set", [this] { addSet(); });
@@ -113,24 +116,12 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     setupFader (masterSlider, -60.0, 12.0, 0.0, " dB");
     masterSlider.setSkewFactorFromMidPoint (-12.0);
     masterSlider.onValueChange = [this] { engine.concert->masterDb = (float) masterSlider.getValue(); };
-    for (auto* s : { &reverbSizeSlider, &reverbLevelSlider })
-    {
-        s->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        s->setRange (0.0, 1.0);
-        addAndMakeVisible (s);
-    }
-    reverbSizeSlider.onValueChange = [this] { engine.concert->reverbSize = (float) reverbSizeSlider.getValue(); };
-    reverbLevelSlider.onValueChange = [this] { engine.concert->reverbLevel = (float) reverbLevelSlider.getValue(); };
     addAndMakeVisible (masterSlider);
 
     patchList.setModel (this);
     patchList.setRowHeight (30);
     patchList.setWantsKeyboardFocus (false);
     addAndMakeVisible (patchList);
-
-    for (int i = 0; i < numKnobs; ++i)
-        addAndMakeVisible (knobs.add (new KnobView (*this, i)));
 
     mixerView.setViewedComponent (&mixer, false);
     mixerView.setScrollBarsShown (false, true);
@@ -155,8 +146,10 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
 
         auto startAudio = [this]
         {
+            engine.clickOutput = settings->getIntValue ("clickOutput", route::main);
+            engine.clickDb = (float) settings->getDoubleValue ("clickDb", 0.0);
             auto saved = settings->getXmlValue ("audio");
-            const auto error = devices.initialise (2, 2, saved.get(), true);
+            const auto error = devices.initialise (2, maxOutputs, saved.get(), true);
             if (error.isNotEmpty()) setStatus (U ("Áudio: ") + error);
             if (saved == nullptr)
                 for (auto& input : juce::MidiInput::getAvailableDevices())
@@ -173,7 +166,11 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
             startAudio();
     }
 
-    newDemoConcert();
+    vsView = std::make_unique<VSView> (engine);
+    vsView->outputCount = [this] { return outputCount(); };
+    addChildComponent (*vsView);
+
+    newConcert();
     setSize (1280, 800);
     startTimerHz (24);
 
@@ -220,6 +217,70 @@ void MainComponent::saveSettings()
         settings->setValue ("audio", xml.get());
     settings->setValue ("lastConcert", file.getFullPathName());
     settings->saveIfNeeded();
+}
+
+int MainComponent::outputCount() const
+{
+    if (auto* device = devices.getCurrentAudioDevice())
+        return juce::jlimit (2, maxOutputs, device->getActiveOutputChannels().countNumberOfSetBits());
+    return 2;
+}
+
+void MainComponent::setVsMode (bool on)
+{
+    closePanel();
+    vsMode = on;
+    stageButton.setToggleState (! on, juce::dontSendNotification);
+    vsButton.setToggleState (on, juce::dontSendNotification);
+    vsView->setVisible (on);
+    if (on) { vsView->refresh(); vsView->toFront (false); }
+    resized();
+    grabKeyboardFocus();
+}
+
+void MainComponent::showVsDemo()
+{
+    auto song = std::make_unique<Song>();
+    song->name = U ("Exemplo");
+    for (const char* name : { "Click", "Guia", "Bateria", "Baixo", "Teclados", "Guitarras", "Vocais" })
+    {
+        auto info = std::make_unique<TrackInfo>();
+        info->name = name;
+        if (song->tracks.size() < 2) info->output = route::mono (2);
+        song->tracks.push_back (std::move (info));
+    }
+    engine.concert->songs.push_back (std::move (song));
+    vsView->select (0);
+    setVsMode (true);
+}
+
+void MainComponent::clickMenu()
+{
+    juce::PopupMenu menu;
+    auto store = [this] (const char* key, double value)
+    {
+        if (settings != nullptr) settings->setValue (key, value);
+    };
+    menu.addSectionHeader (U ("Saída do metrônomo"));
+    juce::Component::SafePointer<MainComponent> safe (this);
+    auto outputs = outputMenu (engine.clickOutput, outputCount(), [safe] (int r)
+    {
+        if (safe == nullptr) return;
+        safe->engine.clickOutput = r;
+        if (safe->settings != nullptr) safe->settings->setValue ("clickOutput", r);
+    });
+    menu.addSubMenu (route::name (engine.clickOutput), outputs);
+    juce::PopupMenu volume;
+    for (int db : { 6, 3, 0, -3, -6, -12, -18, -24 })
+        volume.addItem (juce::String (db) + " dB", true, juce::roundToInt (engine.clickDb.load()) == db, [this, store, db]
+        {
+            engine.clickDb = (float) db;
+            store ("clickDb", db);
+        });
+    menu.addSubMenu ("Volume", volume);
+    menu.addSeparator();
+    menu.addItem (U ("Para outras saídas, ative-as em “Áudio e MIDI”"), false, false, [] {});
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (clickButton));
 }
 
 void MainComponent::tap()
@@ -385,66 +446,17 @@ void MainComponent::addAux()
 }
 
 //==============================================================================
-void MainComponent::newDemoConcert()
-{
-    auto concert = std::make_unique<Concert>();
-    auto set = std::make_unique<Set>();
-    set->name = "Set 1";
-
-    auto make = [] (const juce::String& patchName, const juce::String& stripName, int sound, float reverbSend,
-                    const juce::String& effect)
-    {
-        auto patch = std::make_unique<Patch>();
-        patch->name = patchName;
-        auto strip = std::make_unique<Strip>();
-        strip->name = stripName;
-        strip->send = reverbSend;
-
-        auto add = [&] (const juce::String& id)
-        {
-            auto slot = std::make_unique<Slot>();
-            slot->desc = BuiltIn::describe (id);
-            slot->plugin = createBuiltIn (id);
-            strip->slots.push_back (std::move (slot));
-        };
-        add ("Classic Keys");
-        auto& params = strip->slots[0]->plugin->getParameters();
-        auto set01 = [&] (int i, float v) { params[i]->setValueNotifyingHost (v); };
-        set01 (0, (float) sound / 4.0f);
-        if (sound == 2) { set01 (2, params[2]->getValueForText ("0.6")); set01 (3, params[3]->getValueForText ("2.0")); set01 (1, 0.55f); }
-        if (effect.isNotEmpty()) add (effect);
-        patch->strips.push_back (std::move (strip));
-
-        patch->knobs[0] = { "Brilho", 0, 0, 1 };
-        patch->knobs[1] = { "Ataque", 0, 0, 2 };
-        patch->knobs[2] = { "Release", 0, 0, 3 };
-        if (effect.isNotEmpty()) patch->knobs[3] = { "Efeito", 0, 1, 2 };
-        return patch;
-    };
-
-    set->patches.push_back (make (U ("Piano Elétrico"), "Keys", 0, 0.25f, {}));
-    set->patches.push_back (make (U ("Órgão"), U ("Órgão"), 1, 0.15f, {}));
-    set->patches.push_back (make ("Pad Amplo", "Pad", 2, 0.6f, "Classic Delay"));
-    concert->sets.push_back (std::move (set));
-
-    file = juce::File();
-    install (std::move (concert), 0, 120.0);
-}
-
 void MainComponent::install (std::unique_ptr<Concert> concert, int index, double bpm)
 {
     closePanel();
     clearMixer();
     closeEditors();
     mappingWindow.reset();
-    assigningKnob = -1;
     engine.setConcert (std::move (concert));
     engine.prepare (engine.sampleRate(), engine.blockSize());
     engine.bpm = bpm;
     bpmSlider.setValue (bpm, juce::dontSendNotification);
     masterSlider.setValue (engine.concert->masterDb, juce::dontSendNotification);
-    reverbSizeSlider.setValue (engine.concert->reverbSize, juce::dontSendNotification);
-    reverbLevelSlider.setValue (engine.concert->reverbLevel, juce::dontSendNotification);
 
     auto all = engine.concert->allPatches();
     if (! all.empty())
@@ -452,6 +464,11 @@ void MainComponent::install (std::unique_ptr<Concert> concert, int index, double
     engine.transport.stop();
     syncTrack (false);
     refresh();
+    if (vsView != nullptr)
+    {
+        if (! engine.concert->songs.empty()) vsView->select (0);
+        else vsView->refresh();
+    }
     savedSnapshot = snapshot();
 }
 
@@ -482,7 +499,6 @@ Set* MainComponent::setOf (Patch* patch) const
 void MainComponent::selectPatch (Patch* patch)
 {
     if (patch == nullptr || patch == engine.activePatch()) return;
-    assigningKnob = -1;
     engine.activate (patch);
     syncTrack (true);
     bpmSlider.setValue (engine.bpm, juce::dontSendNotification);
@@ -502,7 +518,6 @@ void MainComponent::refresh()
 {
     rebuildRows();
     rebuildMixer();
-    for (auto* k : knobs) k->tick (false);
     repaint();
 }
 
@@ -562,7 +577,6 @@ void MainComponent::modify (std::function<void()> change)
 {
     closePanel();
     clearMixer();
-    assigningKnob = -1;
     change();
     refresh();
 }
@@ -770,10 +784,6 @@ void MainComponent::choosePlugin (bool instrument, juce::Component& anchorComp,
                                   std::function<void (juce::PluginDescription)> chosen)
 {
     juce::PopupMenu menu;
-    const juce::StringArray internal = instrument ? juce::StringArray { "Classic Keys" }
-                                                  : juce::StringArray { "Classic Delay", "Classic Reverb" };
-    for (auto& id : internal)
-        menu.addItem (id, [chosen, id] { chosen (BuiltIn::describe (id)); });
     menu.addItem (U ("Abrir arquivo VST3…"), [this, instrument, chosen] { openVst3File (instrument, chosen); });
     menu.addSeparator();
 
@@ -901,8 +911,7 @@ void MainComponent::loadSlot (Patch&, Strip& strip, int index, const juce::Plugi
                         {
                             if (replace && index < (int) target->slots.size())
                             {
-                                // troca no mesmo lugar; os knobs deste slot deixam de valer
-                                safe->engine.removeSlot (*patch, *target, index);
+                                safe->engine.removeSlot (*target, index);
                             }
                             if (index == 0 && ! target->isAudio && ! target->isAux && target->name.startsWith ("Canal "))
                                 target->name = desc.name;
@@ -960,7 +969,7 @@ void MainComponent::showSlotMenu (Patch& patch, int stripIndex, int slotIndex, j
     });
     menu.addItem ("Remover", ! instrument || strip.slots.size() == 1, false, [this, p, s, slotIndex]
     {
-        modify ([this, p, s, slotIndex] { engine.removeSlot (*p, *s, slotIndex); });
+        modify ([this, s, slotIndex] { engine.removeSlot (*s, slotIndex); });
     });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
 }
@@ -975,6 +984,15 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     {
         ask ("Renomear canal", s->name, [this, s] (juce::String n) { s->name = n; rebuildMixer(); });
     });
+    juce::Component::SafePointer<MainComponent> safeThis (this);
+    menu.addSubMenu (U ("Saída: ") + route::name (strip.output), outputMenu (strip.output, outputCount(), [safeThis, s] (int r)
+    {
+        if (safeThis == nullptr) return;
+        s->output = r;
+        safeThis->rebuildMixer();
+    }));
+    if (! strip.isAux && p == engine.activePatch() && stripIndex < 8)
+        menu.addItem (U ("Aprender controle MIDI para este fader"), [this, stripIndex] { learnStripVolume (stripIndex); });
 
     if (strip.isAudio)
     {
@@ -1055,77 +1073,16 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
 }
 
 //==============================================================================
-juce::AudioProcessorParameter* MainComponent::knobParameter (int index) const
-{
-    auto* patch = engine.activePatch();
-    if (patch == nullptr) return nullptr;
-    const auto& knob = patch->knobs[(size_t) index];
-    if (! juce::isPositiveAndBelow (knob.strip, (int) patch->strips.size())) return nullptr;
-    auto& strip = *patch->strips[(size_t) knob.strip];
-    if (! juce::isPositiveAndBelow (knob.slot, (int) strip.slots.size())) return nullptr;
-    auto* plugin = strip.slots[(size_t) knob.slot]->plugin.get();
-    if (plugin == nullptr || ! juce::isPositiveAndBelow (knob.param, plugin->getParameters().size())) return nullptr;
-    return plugin->getParameters()[knob.param];
-}
-
-void MainComponent::showKnobMenu (int index, juce::Component& anchorComp)
-{
-    auto* patch = engine.activePatch();
-    if (patch == nullptr) return;
-    juce::PopupMenu menu;
-
-    menu.addItem (U ("Atribuir mexendo no plug-in"), ! patch->strips.empty(), assigningKnob == index, [this, index]
-    {
-        auto* p = engine.activePatch();
-        if (p == nullptr) return;
-        assignBaseline.clear();
-        for (auto& strip : p->strips)
-            for (auto& slot : strip->slots)
-            {
-                std::vector<std::vector<float>>::value_type values;
-                if (slot->plugin != nullptr)
-                    for (auto* param : slot->plugin->getParameters())
-                        values.push_back (param->getValue());
-                assignBaseline.push_back ({ values });
-            }
-        assigningKnob = index;
-        setStatus (U ("Abra o plug-in e mexa no controle que este knob deve comandar."));
-    });
-
-    juce::PopupMenu bySlot;
-    for (int s = 0; s < (int) patch->strips.size(); ++s)
-        for (int f = 0; f < (int) patch->strips[(size_t) s]->slots.size(); ++f)
-        {
-            auto* plugin = patch->strips[(size_t) s]->slots[(size_t) f]->plugin.get();
-            if (plugin == nullptr) continue;
-            juce::PopupMenu params;
-            auto& list = plugin->getParameters();
-            for (int i = 0; i < juce::jmin (400, list.size()); ++i)
-            {
-                const auto name = list[i]->getName (40);
-                params.addItem (name, [patch, index, s, f, i, name] { patch->knobs[(size_t) index] = { name, s, f, i }; });
-            }
-            bySlot.addSubMenu (patch->strips[(size_t) s]->name + U (" › ") + plugin->getName(), params);
-        }
-    menu.addSubMenu (U ("Escolher parâmetro"), bySlot);
-    menu.addItem ("Renomear", patch->knobs[(size_t) index].assigned(), false, [this, patch, index]
-    {
-        ask ("Nome do knob", patch->knobs[(size_t) index].label,
-             [patch, index] (juce::String n) { patch->knobs[(size_t) index].label = n; });
-    });
-    menu.addItem (U ("Remover atribuição"), patch->knobs[(size_t) index].assigned(), false,
-                  [patch, index] { patch->knobs[(size_t) index] = {}; });
-    menu.addSeparator();
-    const auto target = "knob" + juce::String (index);
-    menu.addItem (U ("Aprender controle MIDI"), [this, target] { learn (target); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
-}
-
 void MainComponent::learn (const juce::String& target)
 {
     learnTarget = target;
     engine.learning = true;
     setStatus (U ("Mova no seu controlador o botão para: ") + targetName (target));
+}
+
+void MainComponent::learnStripVolume (int stripIndex)
+{
+    learn ("vol" + juce::String (stripIndex));
 }
 
 void MainComponent::midiMenu()
@@ -1182,8 +1139,7 @@ void MainComponent::applyController (int cc, int value)
         auto* patch = engine.activePatch();
         Strip* strip = patch != nullptr && i < (int) patch->strips.size() ? patch->strips[(size_t) i].get() : nullptr;
 
-        if (t.startsWith ("knob"))      { if (auto* p = knobParameter (i)) p->setValueNotifyingHost (amount); }
-        else if (t.startsWith ("vol"))  { if (strip != nullptr) strip->gainDb = db; }
+        if (t.startsWith ("vol"))  { if (strip != nullptr) strip->gainDb = db; }
         else if (t.startsWith ("pan"))  { if (strip != nullptr) strip->pan = amount * 2.0f - 1.0f; }
         else if (t.startsWith ("mute")) { if (strip != nullptr && rising) { strip->mute = ! strip->mute; rebuildMixer(); } }
         else if (t.startsWith ("solo")) { if (strip != nullptr && rising) { strip->solo = ! strip->solo; rebuildMixer(); } }
@@ -1195,7 +1151,7 @@ void MainComponent::applyController (int cc, int value)
         else if (t == "nextSet") stepSet (1);
         else if (t == "prevSet") stepSet (-1);
         else if (t == "panic") engine.panic();
-        else if (t == "play") togglePlayback();
+        else if (t == "play") { if (vsMode) vsView->toggle(); else togglePlayback(); }
         else if (t == "record") toggleRecording();
         else if (t == "tap") tap();
         else if (t == "metronome") { engine.metronome = ! engine.metronome; metronomeButton.setToggleState (engine.metronome, juce::dontSendNotification); }
@@ -1239,7 +1195,6 @@ void MainComponent::fileMenu()
 {
     juce::PopupMenu menu;
     menu.addItem ("Novo concerto", [this] { confirmDiscard ([this] { newConcert(); }); });
-    menu.addItem ("Concerto de exemplo", [this] { confirmDiscard ([this] { newDemoConcert(); }); });
     menu.addItem (U ("Abrir…"), [this] { confirmDiscard ([this] { openDialog(); }); });
     menu.addSeparator();
     menu.addItem ("Salvar", [this] { save (false); });
@@ -1408,7 +1363,7 @@ void MainComponent::scanPlugins()
 
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new juce::AudioDeviceSelectorComponent (devices, 0, 32, 2, 2, true, false, true, false);
+    auto* selector = new juce::AudioDeviceSelectorComponent (devices, 0, 32, 2, maxOutputs, true, false, false, false);
     selector->setSize (520, 520);
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (selector);
@@ -1426,40 +1381,15 @@ void MainComponent::setStatus (const juce::String& text)
 }
 
 //==============================================================================
-void MainComponent::setPerformMode (bool on)
-{
-    if (on == performing) return;
-    performing = on;
-    editButton.setToggleState (! on, juce::dontSendNotification);
-    performButton.setToggleState (on, juce::dontSendNotification);
-    if (on)
-    {
-        performView = std::make_unique<PerformView>();
-        performView->onPrevious = [this] { step (-1); };
-        performView->onNext = [this] { step (1); };
-        performView->onExit = [this]
-        {
-            juce::Component::SafePointer<MainComponent> safe (this);
-            juce::MessageManager::callAsync ([safe] { if (safe != nullptr) safe->setPerformMode (false); });
-        };
-        performView->onPanic = [this] { engine.panic(); };
-        addAndMakeVisible (*performView);
-        for (auto* k : knobs) { performView->addAndMakeVisible (k); }
-    }
-    else
-    {
-        for (auto* k : knobs) addAndMakeVisible (k);
-        performView.reset();
-    }
-    resized();
-    timerCallback();
-    grabKeyboardFocus();
-}
-
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
     if (loading) return true;
     const int code = key.getKeyCode();
+    if (vsMode && ! key.getModifiers().isCommandDown())
+    {
+        if (code == juce::KeyPress::spaceKey) { vsView->toggle(); return true; }
+        return false;
+    }
     if (key.getModifiers().isCommandDown())
     {
         if (code == 'S') { save (key.getModifiers().isShiftDown()); return true; }
@@ -1471,7 +1401,6 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         || code == juce::KeyPress::pageDownKey || code == juce::KeyPress::spaceKey) { step (1); return true; }
     if (code == juce::KeyPress::leftKey || code == juce::KeyPress::upKey
         || code == juce::KeyPress::pageUpKey) { step (-1); return true; }
-    if (code == juce::KeyPress::escapeKey && performing) { setPerformMode (false); return true; }
     return false;
 }
 
@@ -1508,52 +1437,9 @@ void MainComponent::timerCallback()
     playButton.setButtonText (engine.transport.isPlaying() ? U ("■ Parar base") : U ("▶ Base"));
     if (engine.isRecording() && status.isEmpty()) setStatus ("Gravando");
 
-    if (assigningKnob >= 0)
-        if (auto* patch = engine.activePatch())
-        {
-            size_t flat = 0;
-            for (int s = 0; s < (int) patch->strips.size() && assigningKnob >= 0; ++s)
-                for (int f = 0; f < (int) patch->strips[(size_t) s]->slots.size() && assigningKnob >= 0; ++f, ++flat)
-                {
-                    auto* plugin = patch->strips[(size_t) s]->slots[(size_t) f]->plugin.get();
-                    if (plugin == nullptr || flat >= assignBaseline.size()) continue;
-                    const auto& before = assignBaseline[flat].front();
-                    auto& params = plugin->getParameters();
-                    for (int i = 0; i < juce::jmin ((int) before.size(), params.size()); ++i)
-                        if (std::abs (params[i]->getValue() - before[(size_t) i]) > 0.02f)
-                        {
-                            patch->knobs[(size_t) assigningKnob] = { params[i]->getName (40), s, f, i };
-                            assigningKnob = -1;
-                            setStatus ("Knob atribuído a " + params[i]->getName (40));
-                            break;
-                        }
-                }
-        }
-
-    for (int i = 0; i < knobs.size(); ++i)
-        knobs[i]->tick (assigningKnob == i);
-
-    if (performView != nullptr)
-    {
-        auto* patch = engine.activePatch();
-        auto* set = setOf (patch);
-        auto all = engine.concert->allPatches();
-        const int index = activeIndex();
-        performView->set = set != nullptr ? set->name : juce::String();
-        performView->name = patch != nullptr ? patch->name : juce::String();
-        performView->next = index >= 0 && index + 1 < (int) all.size() ? all[(size_t) index + 1]->name : juce::String();
-        performView->number = index + 1;
-        performView->total = (int) all.size();
-        performView->peak = engine.masterPeak;
-        performView->bpm = engine.bpm;
-        performView->repaint();
-    }
-    else
-    {
-        for (auto* s : strips) s->tick();
-        repaint (meterArea);
-        repaint (statusArea);
-    }
+    for (auto* strip : strips) strip->tick();
+    repaint (meterArea);
+    repaint (statusArea);
 }
 
 //==============================================================================
@@ -1584,10 +1470,10 @@ void MainComponent::paint (juce::Graphics& g)
     {
         g.setColour (colours::dim);
         g.setFont (font (12.0f));
-        auto info = juce::Rectangle<int> (d.getRight() - 256, d.getY() + 40, 240, 38);
+        auto info = juce::Rectangle<int> (d.getRight() - 256, d.getY() + 42, 240, 42);
         g.drawFittedText (shown->notes, info, juce::Justification::topRight, 2, 1.0f);
     }
-    auto header = d.reduced (16, 8).removeFromTop (70);
+    auto header = d.reduced (16, 8);
     header.removeFromRight (250);
     auto* patch = engine.activePatch();
     auto* set = setOf (patch);
@@ -1606,9 +1492,6 @@ void MainComponent::paint (juce::Graphics& g)
     g.setColour (colours::dim);
     g.setFont (font (11.0f, true));
     g.drawText ("GERAL", masterArea.withHeight (22), juce::Justification::centred);
-    g.setFont (font (10.0f));
-    g.drawText ("SALA", reverbSizeSlider.getX(), reverbSizeSlider.getBottom() - 2, reverbSizeSlider.getWidth(), 12, juce::Justification::centred);
-    g.drawText ("REVERB", reverbLevelSlider.getX(), reverbLevelSlider.getBottom() - 2, reverbLevelSlider.getWidth(), 12, juce::Justification::centred);
     drawMeter (g, meterArea.toFloat(), engine.masterPeak, true);
 
     // barra de status
@@ -1648,8 +1531,8 @@ void MainComponent::resized()
         top.removeFromLeft (gap);
     };
     place (fileButton, 104, 14);
-    place (editButton, 64, 0);
-    place (performButton, 94, 14);
+    place (stageButton, 62, 0);
+    place (vsButton, 48, 12);
     place (midiButton, 70);
     place (toolsButton, 132);
     place (audioButton, 104);
@@ -1657,7 +1540,9 @@ void MainComponent::resized()
     top.removeFromRight (8);
     keyboardButton.setBounds (top.removeFromRight (74));
     top.removeFromRight (8);
-    metronomeButton.setBounds (top.removeFromRight (94));
+    clickButton.setBounds (top.removeFromRight (24));
+    top.removeFromRight (2);
+    metronomeButton.setBounds (top.removeFromRight (90));
     top.removeFromRight (6);
     tapButton.setBounds (top.removeFromRight (46));
     top.removeFromRight (6);
@@ -1687,9 +1572,6 @@ void MainComponent::resized()
     area.removeFromRight (8);
     auto m = masterArea.reduced (8);
     m.removeFromTop (18);
-    auto reverbRow = m.removeFromTop (50);
-    reverbSizeSlider.setBounds (reverbRow.removeFromLeft (reverbRow.getWidth() / 2).withHeight (40));
-    reverbLevelSlider.setBounds (reverbRow.withHeight (40));
     meterArea = m.removeFromRight (14).withTrimmedBottom (20);
     masterSlider.setBounds (m);
 
@@ -1705,20 +1587,8 @@ void MainComponent::resized()
     area.removeFromBottom (6);
     mixerView.setBounds (area);
 
-    if (performView != nullptr)
-    {
-        performView->setBounds (getLocalBounds());
-        performView->toFront (false);
-        auto row = performView->knobArea();
-        const int w = row.getWidth() / numKnobs;
-        for (auto* k : knobs) k->setBounds (row.removeFromLeft (w));
-    }
-    else
-    {
-        auto row = displayArea.reduced (10, 8).withTrimmedTop (74);
-        const int w = row.getWidth() / numKnobs;
-        for (auto* k : knobs) k->setBounds (row.removeFromLeft (w));
-    }
+    if (vsView != nullptr)
+        vsView->setBounds (getLocalBounds().withTrimmedTop (topHeight + 1).withTrimmedBottom (24));
     rebuildMixer();
 }
 } // namespace cl

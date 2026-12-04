@@ -90,7 +90,7 @@ public:
             const auto target = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
             MainComponent view (false);
             view.setSize (1280, 800);
-            if (args.contains ("--perform")) view.setPerformMode (true);
+            if (args.contains ("--vs")) view.showVsDemo();
             const auto image = view.createComponentSnapshot (view.getLocalBounds(), true, 1.0f);
             juce::FileOutputStream out (target);
             bool ok = out.openedOk();

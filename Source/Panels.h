@@ -1,5 +1,5 @@
 #pragma once
-// Painéis: EQ e sends do canal, ajustes do patch, mapeamentos MIDI e afinador.
+// Painéis: sends e MIDI do canal, ajustes do patch, mapeamentos MIDI e afinador.
 #include "MainComponent.h"
 #include "Tuner.h"
 
@@ -10,7 +10,7 @@ inline juce::String auxName (int index) { return juce::String::charToString ((ju
 inline juce::StringArray mappingTargets()
 {
     juce::StringArray t { "next", "prev", "nextSet", "prevSet", "master", "panic", "play", "record", "tap", "metronome", "tuner" };
-    for (const char* prefix : { "knob", "vol", "pan", "mute", "solo" })
+    for (const char* prefix : { "vol", "pan", "mute", "solo" })
         for (int i = 0; i < 8; ++i)
             t.add (prefix + juce::String (i));
     for (int i = 0; i < numAux; ++i)
@@ -21,7 +21,6 @@ inline juce::StringArray mappingTargets()
 inline juce::String targetName (const juce::String& t)
 {
     auto number = [&t] (int skip) { return juce::String (t.substring (skip).getIntValue() + 1); };
-    if (t.startsWith ("knob")) return "Knob " + number (4);
     if (t.startsWith ("vol"))  return "Volume do canal " + number (3);
     if (t.startsWith ("pan"))  return "Pan do canal " + number (3);
     if (t.startsWith ("mute")) return "Mute do canal " + number (4);
@@ -107,13 +106,6 @@ class StripPanel : public Form
 public:
     StripPanel (Strip& s, const Concert& concert)
     {
-        toggle ("Equalizador ligado", s.eqOn, [&s] (bool v) { s.eqOn = v; });
-        auto eq = [&s] (std::atomic<float>& target) { return [&s, &target] (double v) { target = (float) v; s.eqOn = true; }; };
-        slider ("Corte de graves (Hz)", 20, 600, 1, s.lowCut, eq (s.lowCut));
-        slider ("Graves (dB)", -18, 18, 0.1, s.lowDb, eq (s.lowDb));
-        slider (U ("Médios (dB)"), -18, 18, 0.1, s.midDb, eq (s.midDb));
-        slider (U ("Frequência dos médios"), 200, 8000, 1, s.midHz, eq (s.midHz)).setSkewFactorFromMidPoint (1200);
-        slider ("Agudos (dB)", -18, 18, 0.1, s.highDb, eq (s.highDb));
         if (! s.isAux)
         {
             for (int a = 0; a < juce::jmin (numAux, (int) concert.aux->strips.size()); ++a)

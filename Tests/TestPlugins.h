@@ -1,13 +1,11 @@
 #pragma once
-// Instrumentos e efeitos internos do Classic Live (usados quando não há plug-ins).
+// Plug-ins falsos usados somente pelos testes (o aplicativo não tem instrumentos nem efeitos).
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
-#include <juce_dsp/juce_dsp.h>
+#include "../Source/Common.h"
 
 namespace cl
 {
-inline juce::String U (const char* utf8) { return juce::String::fromUTF8 (utf8); }
-
 class BuiltIn : public juce::AudioPluginInstance
 {
 public:
@@ -301,45 +299,10 @@ private:
     int write = 0;
 };
 
-//==============================================================================
-class ClassicReverb : public BuiltIn
-{
-public:
-    ClassicReverb() : BuiltIn ("Classic Reverb", false)
-    {
-        size = addFloat ("size", "Tamanho", 0.0f, 1.0f, 0.6f);
-        damp = addFloat ("damp", "Abafamento", 0.0f, 1.0f, 0.4f);
-        mix  = addFloat ("mix", "Mix", 0.0f, 1.0f, 0.3f);
-    }
-
-    void prepareToPlay (double sr, int) override { reverb.setSampleRate (sr); reverb.reset(); }
-    void reset() override { reverb.reset(); }
-
-    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
-    {
-        juce::Reverb::Parameters p;
-        p.roomSize = size->get();
-        p.damping = damp->get();
-        p.wetLevel = mix->get() * 0.5f;
-        p.dryLevel = 0.5f;
-        reverb.setParameters (p);
-        if (buffer.getNumChannels() > 1)
-            reverb.processStereo (buffer.getWritePointer (0), buffer.getWritePointer (1), buffer.getNumSamples());
-        else
-            reverb.processMono (buffer.getWritePointer (0), buffer.getNumSamples());
-    }
-    using juce::AudioProcessor::processBlock;
-
-private:
-    juce::AudioParameterFloat *size, *damp, *mix;
-    juce::Reverb reverb;
-};
-
 inline std::unique_ptr<juce::AudioPluginInstance> createBuiltIn (const juce::String& id)
 {
     if (id == "Classic Keys")   return std::make_unique<ClassicKeys>();
     if (id == "Classic Delay")  return std::make_unique<ClassicDelay>();
-    if (id == "Classic Reverb") return std::make_unique<ClassicReverb>();
     return nullptr;
 }
 } // namespace cl

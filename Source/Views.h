@@ -1,6 +1,7 @@
 #pragma once
-// Canal do mixer, knob de controle e tela de apresentação.
+// Canal do mixer.
 #include "MainComponent.h"
+#include "VSView.h"
 
 namespace cl
 {
@@ -36,10 +37,24 @@ public:
         name.onClick = [this] { owner.showStripMenu (patch, index, name); };
         addAndMakeVisible (name);
 
-        eq.setButtonText (strip.isAux ? "EQ" : "EQ / Sends");
-        eq.setColour (juce::TextButton::buttonColourId, strip.eqOn ? colours::accent.darker (0.8f) : colours::raised);
+        eq.setButtonText (strip.isAux ? "Ajustes" : "Sends / MIDI");
         eq.onClick = [this] { owner.showStripPanel (strip, eq); };
-        addAndMakeVisible (eq);
+        if (! strip.isAux) addAndMakeVisible (eq);
+
+        output.setButtonText (route::name (strip.output));
+        output.setTooltip (U ("Saída de áudio deste canal"));
+        output.setColour (juce::TextButton::buttonColourId, colours::display);
+        output.onClick = [this]
+        {
+            juce::Component::SafePointer<StripView> safe (this);
+            outputMenu (strip.output, owner.outputCount(), [safe] (int r)
+            {
+                if (safe == nullptr) return;
+                safe->strip.output = r;
+                safe->output.setButtonText (route::name (r));
+            }).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (output));
+        };
+        addAndMakeVisible (output);
 
         for (int s = 0; s <= (int) strip.slots.size(); ++s)
         {
@@ -67,12 +82,6 @@ public:
         viewport.setScrollBarThickness (5);
         addAndMakeVisible (viewport);
 
-        send.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        send.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        send.setRange (0.0, 1.0);
-        send.setValue (strip.send, juce::dontSendNotification);
-        send.setTooltip (U ("Envio para o reverb"));
-        send.onValueChange = [this] { strip.send = (float) send.getValue(); };
         pan.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         pan.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         pan.setRange (-1.0, 1.0);
@@ -98,7 +107,7 @@ public:
         solo.setToggleState (strip.solo, juce::dontSendNotification);
         solo.onClick = [this] { strip.solo = solo.getToggleState(); };
 
-        for (juce::Component* c : { (juce::Component*) &send, (juce::Component*) &pan, (juce::Component*) &gain,
+        for (juce::Component* c : { (juce::Component*) &pan, (juce::Component*) &gain,
                                     (juce::Component*) &mute, (juce::Component*) &solo })
             addAndMakeVisible (c);
     }
@@ -118,7 +127,6 @@ public:
         g.fillRoundedRectangle (area.removeFromTop (4.0f), 2.0f);
         g.setColour (colours::dim);
         g.setFont (font (10.0f));
-        g.drawText ("REVERB", send.getX(), send.getBottom() - 2, send.getWidth(), 12, juce::Justification::centred);
         g.drawText ("PAN", pan.getX(), pan.getBottom() - 2, pan.getWidth(), 12, juce::Justification::centred);
         drawMeter (g, meter.toFloat(), strip.peak, true);
     }
@@ -129,7 +137,7 @@ public:
         area.removeFromTop (3);
         name.setBounds (area.removeFromTop (24));
         area.removeFromTop (4);
-        auto slotArea = area.removeFromTop (juce::jlimit (26, maxVisibleSlots * 24, area.getHeight() - 232));
+        auto slotArea = area.removeFromTop (juce::jlimit (26, maxVisibleSlots * 24, area.getHeight() - 252));
         viewport.setBounds (slotArea);
         const int w = slotArea.getWidth() - (slots.size() * 24 > slotArea.getHeight() ? 6 : 0);
         list.setSize (w, slots.size() * 24);
@@ -138,8 +146,9 @@ public:
         eq.setBounds (area.removeFromTop (20));
         area.removeFromTop (3);
         auto row = area.removeFromTop (46);
-        send.setBounds (row.removeFromLeft (row.getWidth() / 2).withHeight (36));
-        pan.setBounds (row.withHeight (36));
+        pan.setBounds (row.withSizeKeepingCentre (46, row.getHeight()).withHeight (36));
+        output.setBounds (area.removeFromBottom (22));
+        area.removeFromBottom (4);
         auto buttons = area.removeFromBottom (24);
         mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (3, 0));
         solo.setBounds (buttons.reduced (3, 0));
@@ -154,137 +163,11 @@ private:
     const int index;
     Strip& strip;
     const bool global;
-    juce::TextButton name, mute, solo, eq;
+    juce::TextButton name, mute, solo, eq, output;
     juce::OwnedArray<juce::TextButton> slots;
     juce::Component list;
     juce::Viewport viewport;
-    juce::Slider send, pan, gain;
+    juce::Slider pan, gain;
     juce::Rectangle<int> meter;
-};
-
-//==============================================================================
-class KnobView : public juce::Component
-{
-public:
-    KnobView (MainComponent& o, int i) : owner (o), index (i)
-    {
-        slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        slider.setRange (0.0, 1.0);
-        slider.onValueChange = [this]
-        {
-            if (auto* p = owner.knobParameter (index))
-                p->setValueNotifyingHost ((float) slider.getValue());
-        };
-        addAndMakeVisible (slider);
-        label.setTooltip (U ("Atribuir parâmetro ou controle MIDI"));
-        label.onClick = [this] { owner.showKnobMenu (index, label); };
-        addAndMakeVisible (label);
-    }
-
-    void tick (bool assigning)
-    {
-        auto* patch = owner.engine.activePatch();
-        auto* p = owner.knobParameter (index);
-        slider.setEnabled (p != nullptr);
-        if (p != nullptr && ! slider.isMouseButtonDown())
-            slider.setValue (p->getValue(), juce::dontSendNotification);
-        else if (p == nullptr)
-            slider.setValue (0.0, juce::dontSendNotification);
-
-        juce::String text = U ("atribuir");
-        value.clear();
-        if (p != nullptr && patch != nullptr)
-        {
-            text = patch->knobs[(size_t) index].label;
-            value = p->getCurrentValueAsText().substring (0, 12) + " " + p->getLabel();
-        }
-        label.setButtonText (assigning ? U ("mexa no plug-in…") : text);
-        label.setColour (juce::TextButton::buttonColourId, assigning ? colours::amber.darker (0.4f) : colours::raised);
-        repaint();
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.setColour (colours::dim);
-        g.setFont (font (12.0f));
-        g.drawFittedText (value, getLocalBounds().removeFromBottom (44).removeFromTop (18), juce::Justification::centred, 1);
-    }
-
-    void resized() override
-    {
-        auto area = getLocalBounds();
-        label.setBounds (area.removeFromBottom (24).reduced (3, 0));
-        area.removeFromBottom (20);
-        slider.setBounds (area);
-    }
-
-private:
-    MainComponent& owner;
-    const int index;
-    juce::Slider slider;
-    juce::TextButton label;
-    juce::String value;
-};
-
-//==============================================================================
-class PerformView : public juce::Component
-{
-public:
-    std::function<void()> onPrevious, onNext, onExit, onPanic;
-    juce::String set, name, next;
-    int number = 0, total = 0;
-    float peak = 0;
-    double bpm = 120;
-
-    PerformView()
-    {
-        auto setup = [this] (juce::TextButton& b, const juce::String& text, std::function<void()>* action)
-        {
-            b.setButtonText (text);
-            b.setWantsKeyboardFocus (false);
-            b.onClick = [action] { if (*action) (*action)(); };
-            addAndMakeVisible (b);
-        };
-        setup (previousButton, U ("◀  Anterior"), &onPrevious);
-        setup (nextButton, U ("Próximo  ▶"), &onNext);
-        setup (exitButton, U ("Voltar à edição (Esc)"), &onExit);
-        setup (panicButton, U ("PÂNICO"), &onPanic);
-        panicButton.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.5f));
-    }
-
-    juce::Rectangle<int> knobArea() const { return { 20, getHeight() - 250, getWidth() - 40, 140 }; }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (colours::display);
-        auto area = getLocalBounds().reduced (30).withTrimmedBottom (240).withTrimmedTop (30);
-        g.setColour (colours::accent);
-        g.setFont (font (26.0f, true));
-        g.drawText (set, area.removeFromTop (36), juce::Justification::centred);
-        auto bottom = area.removeFromBottom (40);
-        g.setColour (colours::text);
-        g.setFont (font (juce::jmin (130.0f, (float) area.getHeight() * 0.6f), true));
-        g.drawFittedText (name, area, juce::Justification::centred, 2, 0.6f);
-        g.setColour (colours::dim);
-        g.setFont (font (24.0f));
-        g.drawText (next.isEmpty() ? U ("último patch") : U ("a seguir:  ") + next, bottom, juce::Justification::centred);
-        g.setFont (font (18.0f, true));
-        g.drawText (juce::String (number) + " / " + juce::String (total) + "     " + juce::String (bpm, 0) + " BPM",
-                    30, 18, 320, 24, juce::Justification::left);
-        drawMeter (g, { (float) getWidth() * 0.3f, (float) getHeight() - 100.0f, (float) getWidth() * 0.4f, 8.0f }, peak, false);
-    }
-
-    void resized() override
-    {
-        auto row = getLocalBounds().reduced (20).removeFromBottom (56);
-        previousButton.setBounds (row.removeFromLeft (220));
-        nextButton.setBounds (row.removeFromRight (220));
-        panicButton.setBounds (row.withSizeKeepingCentre (140, 44));
-        exitButton.setBounds (getWidth() - 220, 14, 200, 32);
-    }
-
-private:
-    juce::TextButton previousButton, nextButton, exitButton, panicButton;
 };
 } // namespace cl

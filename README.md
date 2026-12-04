@@ -1,5 +1,7 @@
 # Classic Live
 
+O Classic Live não traz instrumentos nem efeitos próprios: os sons vêm dos seus plug-ins VST3 e Audio Unit.
+
 Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo, organizados em sets e patches.
 
 ![Classic Live](docs/tela.png)
@@ -8,18 +10,17 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 
 - **Concerto → sets → patches**, com troca instantânea: todos os plug-ins ficam carregados e o patch anterior termina de soar (notas, sustain e caudas).
 - **Plug-ins VST3** (Mac e Windows) e **Audio Unit** (Mac). A busca roda em um processo separado.
-- **Mixer** por patch: instrumento + efeitos, volume, pan, envio de reverb, mute, solo.
+- **Mixer** por patch: instrumento + efeitos, volume, pan, saída de áudio, mute, solo.
 - **Split e layer**: faixa de teclado, faixa de intensidade, transposição, canal MIDI e sustain por canal.
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.
-- Até **4 canais auxiliares** com efeitos, sends por canal e **equalizador** em cada canal.
+- **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
+- **Metrônomo** endereçável a qualquer saída da interface.
+- Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
 - **Atribuições e mapeamentos**: várias ações por controle, com mínimo, máximo e inversão.
 - **Afinador**, **base de playback** por patch e **gravação** da saída em WAV.
-- **8 knobs** por patch, ligados a parâmetros dos plug-ins e a controles MIDI (aprendizado).
 - **Program change**, pedal ou teclado para trocar de patch; metrônomo, tap tempo e pânico.
-- **Modo Apresentar** com nome do patch em tamanho grande.
-- Instrumento e efeitos internos (Classic Keys, Classic Delay, Classic Reverb).
 
 ## Como usar
 
@@ -27,8 +28,8 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 2. Clique em **Buscar plug-ins** (uma vez, e depois de instalar plug-ins novos; os VST3 vêm primeiro). Para um só plug-in, use **+ Instrumento → Abrir arquivo VST3…**.
 3. Crie patches com **+ Patch** e canais com **+ Instrumento** ou **+ Entrada de áudio**.
 4. Clique no nome de um canal para split, transposição e entrada; clique no plug-in para abrir, trocar ou remover.
-5. Para um knob: clique no nome dele → **Atribuir mexendo no plug-in**. Para ligar o controlador: **Aprender controle MIDI**.
-6. Salve com `Cmd/Ctrl+S` e use **Apresentar** no palco.
+5. Cada fader tem sua saída no botão abaixo dele; o menu do nome do canal liga um controle MIDI ao fader.
+6. Salve com `Cmd/Ctrl+S`.
 
 Trocar de patch: clique na lista, setas, Page Up/Down, barra de espaço, program change ou CC mapeado.
 

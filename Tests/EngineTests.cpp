@@ -1,5 +1,6 @@
 #include "../Source/Host.h"
 #include "../Source/Tuner.h"
+#include "TestPlugins.h"
 #include <iostream>
 
 using namespace cl;
@@ -187,11 +188,9 @@ int main (int argc, char** argv)
         strip.auxSend[0] = 1.0f;
         check (run (engine, 30, on) > dry * 1.5f, "send soma o canal auxiliar");
         strip.auxSend[0] = 0.0f;
-        strip.eqOn = true;
-        strip.lowCut = 600.0f;
-        strip.highDb = -18.0f;
-        check (run (engine, 30) < dry * 1.5f, "equalizador processa sem estourar");
-        strip.eqOn = false;
+        strip.output = route::mono (2);       // saida que este teste de 2 canais nao tem
+        check (run (engine, 30) < 0.0001f, "fader endereçado sai da mixagem principal");
+        strip.output = route::main;
         run (engine, 1, off);
         engine.removeStrip (*engine.concert->aux, 0);
 
@@ -229,16 +228,78 @@ int main (int argc, char** argv)
         check (std::abs (detectPitch (tone, 24000.0) - 110.0) < 0.3, "afinador mede 110 Hz");
     }
 
+    // VS: faixas em sincronia e saidas separadas; metronomo em saida propria
+    {
+        engine.panic();
+        run (engine, 2);
+        const auto wav = juce::File::createTempFile (".wav");
+        {
+            std::unique_ptr<juce::OutputStream> stream = wav.createOutputStream();
+            auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions()
+                              .withSampleRate (44100.0).withNumChannels (2).withBitsPerSample (16));
+            juce::AudioBuffer<float> data (2, 44100);
+            for (int i = 0; i < 44100; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                    data.setSample (ch, i, 0.5f);
+            writer->writeFromAudioSampleBuffer (data, 0, 44100);
+        }
+        auto song = std::make_unique<Song>();
+        for (int t = 0; t < 2; ++t)
+        {
+            auto info = std::make_unique<TrackInfo>();
+            info->name = "T" + juce::String (t);
+            info->file = wav.getFullPathName();
+            song->tracks.push_back (std::move (info));
+        }
+        song->tracks[1]->output = route::mono (2);
+        auto* raw = song.get();
+        engine.concert->songs.push_back (std::move (song));
+        check (engine.multitrack.load (*raw).isEmpty() && std::abs (engine.multitrack.getLength() - 1.0) < 0.01, "multitrack abre");
+        juce::Thread::sleep (300);
+        engine.multitrack.play();
+
+        juce::AudioBuffer<float> out (4, 256);
+        auto block = [&]
+        {
+            juce::MidiBuffer none;
+            engine.process (nullptr, 0, out.getArrayOfWritePointers(), 4, 256, none);
+        };
+        for (int i = 0; i < 10; ++i) block();
+        check (std::abs (out.getSample (0, 100) - 0.5f) < 0.01f, "faixa sai na mixagem principal");
+        check (std::abs (out.getSample (2, 100) - 0.5f) < 0.01f && out.getMagnitude (3, 0, 256) == 0.0f,
+               "faixa sai na saida escolhida");
+        check (engine.multitrack.getPosition() > 0.05, "transporte avanca");
+        for (int i = 0; i < 200; ++i) block();
+        check (! engine.multitrack.isPlaying(), "para no fim da musica");
+
+        engine.clickOutput = route::mono (3);
+        engine.metronome = true;
+        float main = 0, click = 0;
+        for (int i = 0; i < 200; ++i)
+        {
+            block();
+            main = juce::jmax (main, out.getMagnitude (0, 0, 256));
+            click = juce::jmax (click, out.getMagnitude (3, 0, 256));
+        }
+        check (click > 0.2f && main < 0.0001f, "metronomo so na saida escolhida");
+        engine.clickOutput = route::mono (7);     // saida inexistente
+        float any = 0;
+        for (int i = 0; i < 200; ++i) { block(); any = juce::jmax (any, out.getMagnitude (0, 256)); }
+        check (any < 0.0001f, "saida inexistente nao vaza para a principal");
+        engine.metronome = false;
+        engine.clickOutput = route::main;
+        engine.multitrack.unload();
+        wav.deleteFile();
+    }
+
     // gravar e abrir
     strip.gainDb = -6.0f;
     strip.transpose = 5;
-    a->knobs[0] = { "Brilho", 0, 0, 1 };
     strip.slots[0]->plugin->getParameters()[1]->setValueNotifyingHost (0.25f);
     engine.concert->mappings.push_back ({ 20, "next", 0.0f, 1.0f });
     a->program = 7;
     a->notes = "Introducao";
-    strip.eqOn = true;
-    strip.lowDb = 4.0f;
+    strip.output = route::mono (1);
     strip.auxSend[0] = 0.5f;
     Strip* missing = a->strips[0].get();
     {
@@ -272,14 +333,15 @@ int main (int argc, char** argv)
         check (all.size() == 2 && all[0]->name == "A", "patches preservados");
         auto& s = *all[0]->strips[0];
         check (s.gainDb == -6.0f && s.transpose == 5, "ajustes do canal preservados");
-        check (all[0]->knobs[0].label == "Brilho" && all[0]->knobs[0].param == 1, "knob preservado");
+        check (loaded->songs.size() == 1 && loaded->songs[0]->tracks.size() == 2
+                   && loaded->songs[0]->tracks[1]->output == route::mono (2), "musicas do VS preservadas");
         check (loaded->mappings.size() == 1 && loaded->mappings[0].cc == 20, "mapeamento MIDI preservado");
         check (all[0]->program == 7 && all[0]->notes == "Introducao", "ajustes do patch preservados");
-        check (s.eqOn && s.lowDb == 4.0f && s.auxSend[0] == 0.5f, "EQ e send preservados");
-        check (std::abs (s.slots[0]->plugin->getParameters()[1]->getValue() - 0.25f) < 0.001f, "estado do instrumento preservado");
+        check (s.output == route::mono (1) && s.auxSend[0] == 0.5f, "saida do fader e send preservados");
+        check (s.slots[0]->plugin == nullptr && s.slots[0]->missingState.getSize() > 0, "estado do instrumento preservado");
         check (s.slots.size() == 2 && s.slots[1]->plugin == nullptr && s.slots[1]->missingState.getSize() == 3,
                "plug-in ausente mantem o estado");
-        check (problems.size() == 1, "plug-in ausente e avisado");
+        check (problems.size() >= 1, "plug-in ausente e avisado");
     }
 
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;

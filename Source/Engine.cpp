@@ -81,14 +81,14 @@ void Engine::prepare (double sr, int block)
     rate = sr > 0 ? sr : 44100.0;
     maxBlock = juce::jmax (32, block);
     mix.setSize (2, maxBlock);
-    reverbBus.setSize (2, maxBlock);
     stripBuffer.setSize (2, maxBlock);
     trackBuffer.setSize (2, maxBlock);
+    direct.setSize (maxOutputs, maxBlock);
+    clickBuffer.setSize (1, maxBlock);
+    multitrack.prepare (maxBlock);
     for (auto& bus : auxBus) bus.setSize (2, maxBlock);
     transport.prepareToPlay (maxBlock, rate);
     if (recording) stopRecording();
-    reverb.setSampleRate (rate);
-    reverb.reset();
     collector.reset (rate);
     chunkMidi.ensureSize (4096);
     liveMidi.ensureSize (4096);
@@ -96,7 +96,6 @@ void Engine::prepare (double sr, int block)
     for (auto* patch : concert->everyPatch())
         for (auto& strip : patch->strips)
         {
-            strip->eqCache = {};
             strip->midi.ensureSize (4096);
             strip->slotMidi.ensureSize (4096);
             for (auto& slot : strip->slots)
@@ -123,9 +122,9 @@ void Engine::setConcert (std::unique_ptr<Concert> next)
         const juce::ScopedLock sl (lock);
         active = nullptr;
         ringing.fill (nullptr);
+        multitrack.unload();
         old = std::move (concert);
         concert = std::move (next);
-        reverb.reset();
     }
     setMappedControllers (concert->mappings);
 }
@@ -204,34 +203,16 @@ void Engine::insertSlot (Strip& strip, int index, std::unique_ptr<Slot> slot)
     prepareSlot (*slot);
     const juce::ScopedLock sl (lock);
     index = juce::jlimit (0, (int) strip.slots.size(), index);
-    for (auto* patch : concert->everyPatch())
-        for (int s = 0; s < (int) patch->strips.size(); ++s)
-            if (patch->strips[(size_t) s].get() == &strip)
-                for (auto& k : patch->knobs)
-                    if (k.strip == s && k.slot >= index)
-                        ++k.slot;
     strip.slots.insert (strip.slots.begin() + index, std::move (slot));
 }
 
-void Engine::removeSlot (Patch& patch, Strip& strip, int index)
+void Engine::removeSlot (Strip& strip, int index)
 {
     std::unique_ptr<Slot> removed;
-    {
-        const juce::ScopedLock sl (lock);
-        if (! juce::isPositiveAndBelow (index, (int) strip.slots.size())) return;
-        removed = std::move (strip.slots[(size_t) index]);
-        strip.slots.erase (strip.slots.begin() + index);
-        for (int s = 0; s < (int) patch.strips.size(); ++s)
-        {
-            if (patch.strips[(size_t) s].get() != &strip) continue;
-            for (auto& k : patch.knobs)
-            {
-                if (k.strip != s) continue;
-                if (k.slot == index) k = {};
-                else if (k.slot > index) --k.slot;
-            }
-        }
-    }
+    const juce::ScopedLock sl (lock);
+    if (! juce::isPositiveAndBelow (index, (int) strip.slots.size())) return;
+    removed = std::move (strip.slots[(size_t) index]);
+    strip.slots.erase (strip.slots.begin() + index);
 }
 
 std::unique_ptr<Strip> Engine::removeStrip (Patch& patch, int index)
@@ -248,11 +229,6 @@ std::unique_ptr<Strip> Engine::removeStrip (Patch& patch, int index)
                     strip->auxSend[(size_t) a] = strip->auxSend[(size_t) a + 1].load();
                 strip->auxSend[numAux - 1] = 0.0f;
             }
-    for (auto& k : patch.knobs)
-    {
-        if (k.strip == index) k = {};
-        else if (k.strip > index) --k.strip;
-    }
     return removed;
 }
 
@@ -343,6 +319,13 @@ void Engine::process (const float* const* input, int numIn, float* const* output
             juce::FloatVectorOperations::add (output[0] + offset, mix.getReadPointer (1), n);
             juce::FloatVectorOperations::multiply (output[0] + offset, 0.5f, n);
         }
+
+        // saídas endereçadas (metrônomo e faixas do VS), somadas depois da mixagem
+        for (int ch = 0; ch < juce::jmin (maxOutputs, numOut); ++ch)
+        {
+            juce::FloatVectorOperations::add (output[ch] + offset, direct.getReadPointer (ch), n);
+            juce::FloatVectorOperations::clip (output[ch] + offset, output[ch] + offset, -1.0f, 1.0f, n);
+        }
     }
 }
 
@@ -350,7 +333,8 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
                                 const juce::MidiBuffer& midi)
 {
     mix.clear();
-    reverbBus.clear();
+    direct.clear();
+    clickBuffer.clear();
     for (auto& bus : auxBus) bus.clear();
 
     // afinador: guarda a entrada escolhida
@@ -403,7 +387,6 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         for (auto& r : ringing)
             if (r != nullptr) { silence (*r); r = nullptr; }
         silence (*concert->global);
-        reverb.reset();
     }
 
     if (current != nullptr)
@@ -443,17 +426,6 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         finishStrip (strip, auxBus[(size_t) a], n, ! strip.mute);
     }
 
-    // reverb de envio do concerto
-    juce::Reverb::Parameters params;
-    params.roomSize = concert->reverbSize;
-    params.damping = concert->reverbDamp;
-    params.wetLevel = concert->reverbLevel * 0.35f;
-    params.dryLevel = 0.0f;
-    reverb.setParameters (params);
-    reverb.processStereo (reverbBus.getWritePointer (0), reverbBus.getWritePointer (1), n);
-    for (int ch = 0; ch < 2; ++ch)
-        mix.addFrom (ch, 0, reverbBus, ch, 0, n);
-
     // base de playback
     {
         juce::AudioBuffer<float> track (trackBuffer.getArrayOfWritePointers(), 2, n);
@@ -464,7 +436,8 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         for (int ch = 0; ch < 2; ++ch)
             mix.addFrom (ch, 0, track, ch, 0, n, gain);
     }
-    if (tuned >= 0 && tunerMutes) mix.clear();
+    multitrack.process (mix, direct, n, rate);
+    if (tuned >= 0 && tunerMutes) { mix.clear(); direct.clear(); }
 
     mix.applyGain (0, n, juce::Decibels::decibelsToGain (concert->masterDb.load(), -60.0f));
 
@@ -484,12 +457,16 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         {
             clickPhase += clickFreq / rate;
             const float s = (float) std::sin (clickPhase * juce::MathConstants<double>::twoPi) * clickEnv;
-            mix.addSample (0, i, s);
-            mix.addSample (1, i, s);
+            clickBuffer.setSample (0, i, s);
             clickEnv *= 0.997f;
         }
     }
     samplePosition += n;
+    {
+        const int destination = clickOutput;
+        const float gain = juce::Decibels::decibelsToGain (clickDb.load(), -60.0f);
+        route::add (destination, clickBuffer.getReadPointer (0), clickBuffer.getReadPointer (0), n, gain, mix, direct);
+    }
 
     // proteção da saída: remove valores inválidos e limita em 0 dBFS
     float peak = 0.0f;
@@ -634,27 +611,6 @@ void Engine::runChain (Strip& strip, juce::AudioBuffer<float>& work, int n)
 
 float Engine::finishStrip (Strip& strip, juce::AudioBuffer<float>& work, int n, bool audible)
 {
-    if (strip.eqOn)
-    {
-        const std::array<float, 6> wanted { 1.0f, strip.lowCut, strip.lowDb, strip.midDb, strip.midHz, strip.highDb };
-        if (wanted != strip.eqCache)
-        {
-            strip.eqCache = wanted;
-            const auto gain = [] (float db) { return juce::Decibels::decibelsToGain (db); };
-            const juce::IIRCoefficients c[4] {
-                juce::IIRCoefficients::makeHighPass (rate, wanted[1]),
-                juce::IIRCoefficients::makeLowShelf (rate, 150.0, 0.707, gain (wanted[2])),
-                juce::IIRCoefficients::makePeakFilter (rate, juce::jmin ((double) wanted[4], rate * 0.45), 0.8, gain (wanted[3])),
-                juce::IIRCoefficients::makeHighShelf (rate, 5000.0, 0.707, gain (wanted[5])) };
-            for (auto& channel : strip.filters)
-                for (int i = 0; i < 4; ++i)
-                    channel[i].setCoefficients (c[i]);
-        }
-        for (int ch = 0; ch < 2; ++ch)
-            for (auto& filter : strip.filters[ch])
-                filter.processSamples (work.getWritePointer (ch), n);
-    }
-
     const float gain = audible ? juce::Decibels::decibelsToGain (strip.gainDb.load(), -60.0f) : 0.0f;
     const float pan = strip.pan;
     work.applyGain (0, 0, n, gain * juce::jmin (1.0f, 1.0f - pan));
@@ -663,17 +619,12 @@ float Engine::finishStrip (Strip& strip, juce::AudioBuffer<float>& work, int n, 
     const float peak = work.getMagnitude (0, n);
     strip.peak = juce::jmax (std::isfinite (peak) ? peak : 0.0f, strip.peak.load() * 0.93f);
 
-    const float send = strip.send;
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        mix.addFrom (ch, 0, work, ch, 0, n);
-        if (send > 0.0f)
-            reverbBus.addFrom (ch, 0, work, ch, 0, n, send);
-        if (! strip.isAux)
-            for (int a = 0; a < numAux; ++a)
-                if (const float amount = strip.auxSend[(size_t) a]; amount > 0.0f)
+    route::add (strip.output, work.getReadPointer (0), work.getReadPointer (1), n, 1.0f, mix, direct);
+    if (! strip.isAux)
+        for (int a = 0; a < numAux; ++a)
+            if (const float amount = strip.auxSend[(size_t) a]; amount > 0.0f)
+                for (int ch = 0; ch < 2; ++ch)
                     auxBus[(size_t) a].addFrom (ch, 0, work, ch, 0, n, amount);
-    }
     return peak;
 }
 
