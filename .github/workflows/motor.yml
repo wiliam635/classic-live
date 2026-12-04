@@ -1,0 +1,46 @@
+name: Motor de separação (Mac)
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/motor.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  motor:
+    runs-on: macos-26
+    env:
+      MOTOR_COMMIT: 781a74d927401f2f7ee807343cd7300ff8938d1d
+    steps:
+      - name: Baixar o código do motor (MIT)
+        run: |
+          git init -q motor
+          git -C motor fetch -q --depth 1 https://github.com/ssmall256/demucs-mlx-swift.git "$MOTOR_COMMIT"
+          git -C motor checkout -q FETCH_HEAD
+
+      - name: Garantir o Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: Compilar
+        working-directory: motor
+        run: |
+          xcodebuild -scheme demucs-mlx-swift-Package -configuration Release \
+            -destination 'platform=macOS,arch=arm64,variant=macos' -derivedDataPath "$PWD/.build/xcode" \
+            MTL_IGNORE_WARNINGS=YES -quiet build
+
+      - name: Empacotar
+        run: |
+          P=motor/.build/xcode/Build/Products/Release
+          mkdir saida
+          cp "$P/demucs-mlx-swift" saida/
+          cp -R "$P"/*.bundle saida/
+          cp motor/LICENSE saida/LICENSE
+          ./saida/demucs-mlx-swift --help
+          ditto -c -k saida motor-separacao-mac.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: motor-separacao-mac
+          path: motor-separacao-mac.zip
