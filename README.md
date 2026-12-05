@@ -16,10 +16,11 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Canais do concerto**, sempre ativos em qualquer patch.
 - **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
 - **Separar uma música** (modo VS) em Drum, Bass, Guitar, Piano, Vox e Outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
+- **BPM automático** no modo VS: detecta as batidas da música, inclusive com andamento variável, e o metrônomo as acompanha (÷2 e ×2 corrigem a leitura).
 - **Metrônomo** endereçável a qualquer saída da interface.
 - Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
-- **Atribuições e mapeamentos**: várias ações por controle, com mínimo, máximo e inversão.
+- **MIDI CC pelo botão direito**: clique com o direito num fader, knob ou botão e mova o controle; dá para inverter o curso e remover.
 - **Afinador**, **base de playback** por patch e **gravação** da saída em WAV.
 - **Program change**, pedal ou teclado para trocar de patch; metrônomo, tap tempo e pânico.
 
@@ -29,7 +30,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 2. Clique em **Buscar plug-ins** (uma vez, e depois de instalar plug-ins novos; os VST3 vêm primeiro). Para um só plug-in, use **+ Instrumento → Abrir arquivo VST3…**.
 3. Crie patches com **+ Patch** e canais com **+ Instrumento** ou **+ Entrada de áudio**.
 4. Clique no nome de um canal para split, transposição e entrada; clique no plug-in para abrir, trocar ou remover.
-5. Cada fader tem sua saída no botão abaixo dele; o menu do nome do canal liga um controle MIDI ao fader.
+5. Cada fader tem sua saída no botão abaixo dele; o clique direito no fader liga um controle MIDI a ele.
 6. Salve com `Cmd/Ctrl+S`.
 
 Trocar de patch: clique na lista, setas, Page Up/Down, barra de espaço, program change ou CC mapeado.

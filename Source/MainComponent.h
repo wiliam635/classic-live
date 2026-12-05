@@ -1,6 +1,7 @@
 #pragma once
 #include "Host.h"
 #include "Theme.h"
+#include "Midi.h"
 
 namespace cl
 {
@@ -8,6 +9,7 @@ class StripView;
 class VSView;
 
 class MainComponent : public juce::Component,
+                      public MidiHost,
                       private juce::ListBoxModel,
                       private juce::Timer,
                       private juce::MidiKeyboardState::Listener
@@ -29,7 +31,7 @@ public:
     void newDemoConcert();
     void showVsDemo();
     bool vsReady() const;   // ondas carregadas (captura de tela)     // usado só pelas capturas
-    void learnStripVolume (int stripIndex);
+    void showMidiMenu (juce::Component& control, const juce::String& target) override;
 
     // usados pelas vistas
     int outputCount() const;
@@ -81,12 +83,11 @@ private:
     void confirmDiscard (std::function<void()>);
 
     void fileMenu();
-    void midiMenu();
+    juce::PopupMenu midiItems (const juce::String& target);
     void toolsMenu();
     void showPatchSettings();
     void showPanel (std::unique_ptr<juce::Component>, juce::Component& anchorComp);
     void closePanel();
-    void showMappings();
     void setVsMode (bool);
     void clickMenu();
     void showTuner();
@@ -121,10 +122,12 @@ private:
     bool loading = false, vsMode = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton fileButton, midiButton, toolsButton, audioButton, stageButton, vsButton, clickButton, settingsButton, playButton, addAuxButton,
-                     metronomeButton, tapButton, panicButton, keyboardButton,
+    juce::TextButton fileButton, toolsButton, audioButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
+                     keyboardButton,
                      addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
-    juce::Slider bpmSlider, masterSlider;
+    Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton;
+    juce::Slider bpmSlider;
+    Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;
     juce::Viewport mixerView;
     juce::Component mixer;
@@ -136,7 +139,7 @@ private:
     std::unique_ptr<VSView> vsView;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
-    std::unique_ptr<juce::DocumentWindow> mappingWindow, tunerWindow;
+    std::unique_ptr<juce::DocumentWindow> tunerWindow;
 
     juce::Rectangle<int> displayArea, masterArea, sidebarArea, statusArea, meterArea;
 };

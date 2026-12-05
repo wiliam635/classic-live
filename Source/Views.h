@@ -56,6 +56,12 @@ public:
         };
         addAndMakeVisible (output);
 
+        const juce::String scope (strip.isAux ? "x" : global ? "g" : "");
+        gain.target = strip.isAux ? "aux" + juce::String (index) : scope + "vol" + juce::String (index);
+        pan.target  = scope + "pan" + juce::String (index);
+        mute.target = scope + "mute" + juce::String (index);
+        solo.target = scope + "solo" + juce::String (index);
+
         for (int s = 0; s <= (int) strip.slots.size(); ++s)
         {
             auto* b = slots.add (new juce::TextButton());
@@ -163,11 +169,12 @@ private:
     const int index;
     Strip& strip;
     const bool global;
-    juce::TextButton name, mute, solo, eq, output;
+    juce::TextButton name, eq, output;
+    Assignable<juce::TextButton> mute, solo;
     juce::OwnedArray<juce::TextButton> slots;
     juce::Component list;
     juce::Viewport viewport;
-    juce::Slider pan, gain;
+    Assignable<juce::Slider> pan, gain;
     juce::Rectangle<int> meter;
 };
 } // namespace cl

@@ -18,7 +18,7 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CL_VERSION: '1.4.0'
+      CL_VERSION: '1.5.0'
     steps:
       - uses: actions/checkout@v4
       - name: Configurar (macOS universal)

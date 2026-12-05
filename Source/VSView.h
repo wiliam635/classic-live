@@ -4,6 +4,8 @@
 #include "Theme.h"
 #include "Host.h"
 #include "Stems.h"
+#include "Midi.h"
+#include "Beats.h"
 
 namespace cl
 {
@@ -48,6 +50,13 @@ public:
         addAndMakeVisible (songList);
 
         formats.registerBasicFormats();
+        button (halfButton, U ("÷2"), [this] { changeBeats (0); });
+        button (doubleButton, U ("×2"), [this] { changeBeats (1); });
+        button (detectButton, "Detectar BPM", [this] { changeBeats (2); });
+        halfButton.setTooltip (U ("O BPM saiu o dobro do certo"));
+        doubleButton.setTooltip (U ("O BPM saiu a metade do certo"));
+        playButton.target = "play";
+        stopButton.target = "vsstop";
         addAndMakeVisible (ruler);
         view.setViewedComponent (&trackArea, false);
         view.setScrollBarsShown (true, false);
@@ -69,9 +78,16 @@ public:
                 static const juce::uint32 palette[] { 0xffe0278f, 0xff7a28dc, 0xff0663e6, 0xff02b894,
                                                       0xff54a81f, 0xffe27a12, 0xffc93a3a };
                 const juce::Colour colour (palette[(size_t) lanes.size() % std::size (palette)]);
-                trackArea.addAndMakeVisible (lanes.add (new Lane (*this, *info, colour)));
+                trackArea.addAndMakeVisible (lanes.add (new Lane (*this, *info, colour, lanes.size())));
             }
         layoutLanes();
+        // músicas ainda sem batidas são analisadas assim que abertas
+        if (song != beatSong)
+        {
+            beatJob.reset();
+            beatSong = song;
+            if (song != nullptr && song->beats.empty()) detectBeats();
+        }
         const int index = songIndex (song);
         if (index >= 0) songList.selectRow (index);
         repaint();
@@ -82,6 +98,8 @@ public:
         auto& songs = engine.concert->songs;
         if (! juce::isPositiveAndBelow (index, (int) songs.size())) return;
         lanes.clear();
+        beatJob.reset();
+        beatSong = nullptr;
         const auto failed = engine.multitrack.load (*songs[(size_t) index]);
         message = failed.isEmpty() ? juce::String() : U ("Faixas não encontradas: ") + failed.joinIntoString (", ");
         refresh();
@@ -140,6 +158,14 @@ public:
         g.setFont (font (22.0f, true));
         g.drawText (clock (engine.multitrack.getPosition()) + " / " + clock (engine.multitrack.getLength()),
                     header, juce::Justification::centredRight);
+        if (song != nullptr)
+        {
+            const double bpm = beats::bpmAt (song->beats, engine.multitrack.getPosition());
+            g.setColour (colours::text);
+            g.setFont (font (20.0f, true));
+            g.drawText (beatJob != nullptr ? U ("BPM…") : bpm > 0 ? juce::String (bpm, 1) + " BPM" : U ("BPM —"),
+                        stopButton.getRight() + 12, stopButton.getY(), 134, stopButton.getHeight(), juce::Justification::centredLeft);
+        }
         g.setColour (colours::amber);
         g.setFont (font (13.0f));
         g.drawText (message, 276, 94, getWidth() - 290, 18, juce::Justification::left);
@@ -163,6 +189,12 @@ public:
         playButton.setBounds (transport.removeFromLeft (120));
         transport.removeFromLeft (8);
         stopButton.setBounds (transport.removeFromLeft (160));
+        transport.removeFromLeft (150);   // BPM
+        halfButton.setBounds (transport.removeFromLeft (40));
+        transport.removeFromLeft (4);
+        doubleButton.setBounds (transport.removeFromLeft (40));
+        transport.removeFromLeft (8);
+        detectButton.setBounds (transport.removeFromLeft (120));
         area.removeFromTop (22);
         auto top = area.removeFromTop (24);
         area.removeFromBottom (10);
@@ -215,6 +247,13 @@ private:
                 g.setColour (colours::dim);
                 g.drawText (clockText (t), x + 3, 2, 48, 14, juce::Justification::left);
             }
+            if (auto* song = owner.engine.multitrack.song())
+                if (! song->beats.empty() && getWidth() / (double) song->beats.size() >= 3.0)
+                {
+                    g.setColour (colours::accent.withAlpha (0.8f));
+                    for (double beat : song->beats)
+                        g.fillRect (juce::roundToInt (beat / length * getWidth()), getHeight() - 5, 1, 5);
+                }
             g.setColour (colours::amber);
             g.fillRect (owner.playheadX (0, getWidth()) - 1, 0, 2, getHeight());
         }
@@ -230,9 +269,12 @@ private:
     {
         static constexpr int meterWidth = 40, panelWidth = 176, minHeight = 84, maxHeight = 128;
 
-        Lane (VSView& v, TrackInfo& t, juce::Colour c)
+        Lane (VSView& v, TrackInfo& t, juce::Colour c, int index)
             : owner (v), info (t), colour (c), thumbnail (256, v.formats, v.cache)
         {
+            gain.target = "vsvol" + juce::String (index);
+            mute.target = "vsmute" + juce::String (index);
+            solo.target = "vssolo" + juce::String (index);
             thumbnail.setSource (new juce::FileInputSource (juce::File (info.file)));
             gain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             gain.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -345,8 +387,9 @@ private:
         TrackInfo& info;
         const juce::Colour colour;
         juce::AudioThumbnail thumbnail;
-        juce::Slider gain;
-        juce::TextButton mute { "M" }, solo { "S" }, output;
+        Assignable<juce::Slider> gain;
+        Assignable<juce::TextButton> mute { "M" }, solo { "S" };
+        juce::TextButton output;
         int cursor = 0;
     };
 
@@ -367,6 +410,15 @@ private:
             }
             if (! lane->thumbnail.isFullyLoaded()) lane->repaint (area);
             lane->repaint (lane->meters());
+            // acompanha o que um MIDI CC tenha mudado
+            if (! lane->gain.isMouseButtonDown())
+                lane->gain.setValue (lane->info.gainDb, juce::dontSendNotification);
+            if (lane->mute.getToggleState() != lane->info.mute || lane->solo.getToggleState() != lane->info.solo)
+            {
+                lane->mute.setToggleState (lane->info.mute, juce::dontSendNotification);
+                lane->solo.setToggleState (lane->info.solo, juce::dontSendNotification);
+                repaintLanes();
+            }
         }
         ruler.repaint();
     }
@@ -460,9 +512,43 @@ private:
         const int index = songIndex (engine.multitrack.song());
         if (index < 0) return;
         lanes.clear();
+        beatJob.reset();
+        beatSong = nullptr;
         engine.multitrack.unload();
         songs.erase (songs.begin() + index);
         refresh();
+    }
+
+    // ---- batidas ----
+    void detectBeats()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        juce::StringArray names, paths;
+        for (auto& track : song->tracks) { names.add (track->name); paths.add (track->file); }
+        beatJob = std::make_unique<beats::Job> (names, paths);
+        beatJob->startThread (juce::Thread::Priority::low);
+    }
+
+    void changeBeats (int kind)   // 0 = metade, 1 = dobro, 2 = detectar de novo
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        if (kind == 2) { beatJob.reset(); detectBeats(); }
+        else if (! song->beats.empty())
+            engine.multitrack.setBeats (kind == 0 ? beats::halved (song->beats) : beats::doubled (song->beats));
+        repaint();
+        ruler.repaint();
+    }
+
+    void followBeatJob()
+    {
+        if (beatJob == nullptr || ! beatJob->finished) return;
+        const auto done = std::move (beatJob);
+        engine.multitrack.setBeats (done->result);
+        if (done->result.empty()) message = U ("Não encontrei um pulso claro nesta música.");
+        repaint();
+        ruler.repaint();
     }
 
     // ---- separação de uma música em seis faixas ----
@@ -537,6 +623,7 @@ private:
     void timerCallback() override
     {
         followJob();
+        followBeatJob();
         if (! isShowing()) return;
         playButton.setButtonText (engine.multitrack.isPlaying() ? U ("❚❚ Pausar") : U ("▶ Tocar"));
         moveCursor();
@@ -544,7 +631,8 @@ private:
     }
 
     Engine& engine;
-    juce::TextButton importButton, separateButton, removeButton, playButton, stopButton;
+    juce::TextButton importButton, separateButton, removeButton;
+    Assignable<juce::TextButton> playButton, stopButton;
     juce::ListBox songList;
     juce::AudioFormatManager formats;
     juce::AudioThumbnailCache cache { 32 };
@@ -555,5 +643,8 @@ private:
     juce::String message;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<stems::Job> job;
+    juce::TextButton halfButton, doubleButton, detectButton;
+    std::unique_ptr<beats::Job> beatJob;
+    const Song* beatSong = nullptr;
 };
 } // namespace cl

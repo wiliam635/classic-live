@@ -436,6 +436,10 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         for (int ch = 0; ch < 2; ++ch)
             mix.addFrom (ch, 0, track, ch, 0, n, gain);
     }
+    // batida da música do modo VS que cai neste bloco (antes de o transporte avançar)
+    int songBeat = -1;
+    const bool followSong = multitrack.followsBeats();
+    const int songBeatAt = followSong ? multitrack.beatInBlock (n, rate, songBeat) : -1;
     multitrack.process (mix, direct, n, rate);
     if (tuned >= 0 && tunerMutes) { mix.clear(); direct.clear(); }
 
@@ -446,10 +450,12 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     for (int i = 0; i < n; ++i)
     {
         const double next = beatPosition + beatsPerSample;
-        if (metronome && std::floor (next) != std::floor (beatPosition))
+        const bool beat = followSong ? i == songBeatAt : std::floor (next) != std::floor (beatPosition);
+        if (metronome && beat)
         {
+            const auto number = followSong ? (juce::int64) songBeat : (juce::int64) std::floor (next);
             clickEnv = 0.4f;
-            clickFreq = ((juce::int64) std::floor (next)) % juce::jmax (1, beatsPerBar.load()) == 0 ? 1760.0f : 1175.0f;
+            clickFreq = number % juce::jmax (1, beatsPerBar.load()) == 0 ? 1760.0f : 1175.0f;
             clickPhase = 0;
         }
         beatPosition = next;

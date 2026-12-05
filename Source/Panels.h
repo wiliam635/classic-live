@@ -1,43 +1,11 @@
 #pragma once
-// Painéis: sends e MIDI do canal, ajustes do patch, mapeamentos MIDI e afinador.
+// Painéis: sends e MIDI do canal, ajustes do patch, afinador.
 #include "MainComponent.h"
 #include "Tuner.h"
 
 namespace cl
 {
 inline juce::String auxName (int index) { return juce::String::charToString ((juce::juce_wchar) ('A' + index)); }
-
-inline juce::StringArray mappingTargets()
-{
-    juce::StringArray t { "next", "prev", "nextSet", "prevSet", "master", "panic", "play", "record", "tap", "metronome", "tuner" };
-    for (const char* prefix : { "vol", "pan", "mute", "solo" })
-        for (int i = 0; i < 8; ++i)
-            t.add (prefix + juce::String (i));
-    for (int i = 0; i < numAux; ++i)
-        t.add ("aux" + juce::String (i));
-    return t;
-}
-
-inline juce::String targetName (const juce::String& t)
-{
-    auto number = [&t] (int skip) { return juce::String (t.substring (skip).getIntValue() + 1); };
-    if (t.startsWith ("vol"))  return "Volume do canal " + number (3);
-    if (t.startsWith ("pan"))  return "Pan do canal " + number (3);
-    if (t.startsWith ("mute")) return "Mute do canal " + number (4);
-    if (t.startsWith ("solo")) return "Solo do canal " + number (4);
-    if (t.startsWith ("aux"))  return "Volume do auxiliar " + auxName (t.substring (3).getIntValue());
-    if (t == "master")    return "Volume geral";
-    if (t == "next")      return U ("Próximo patch");
-    if (t == "prev")      return "Patch anterior";
-    if (t == "nextSet")   return U ("Próximo set");
-    if (t == "prevSet")   return "Set anterior";
-    if (t == "play")      return U ("Tocar/parar base");
-    if (t == "record")    return U ("Gravar/parar");
-    if (t == "tap")       return "Tap tempo";
-    if (t == "metronome") return U ("Metrônomo");
-    if (t == "tuner")     return "Afinador";
-    return U ("Pânico");
-}
 
 //==============================================================================
 // Coluna de controles com rótulo à esquerda.
@@ -156,135 +124,6 @@ public:
             if (auto* s = dynamic_cast<juce::Slider*> (child))
                 s->updateText();
     }
-};
-
-//==============================================================================
-class MappingPanel : public juce::Component,
-                     private juce::ListBoxModel,
-                     private juce::Timer
-{
-public:
-    MappingPanel (Engine& e, std::function<void (juce::String)> learnTarget)
-        : engine (e), learn (std::move (learnTarget))
-    {
-        list.setModel (this);
-        list.setRowHeight (34);
-        addAndMakeVisible (list);
-        for (auto& t : mappingTargets())
-            picker.addItem (targetName (t), picker.getNumItems() + 1);
-        picker.setSelectedItemIndex (0);
-        addAndMakeVisible (picker);
-        learnButton.onClick = [this] { learn (mappingTargets()[picker.getSelectedItemIndex()]); };
-        addAndMakeVisible (learnButton);
-        setSize (720, 420);
-        startTimerHz (4);
-    }
-
-    ~MappingPanel() override { list.setModel (nullptr); }
-
-    void resized() override
-    {
-        auto area = getLocalBounds().reduced (10);
-        auto bottom = area.removeFromBottom (30);
-        learnButton.setBounds (bottom.removeFromRight (240));
-        bottom.removeFromRight (8);
-        picker.setBounds (bottom);
-        area.removeFromBottom (8);
-        area.removeFromTop (20);
-        list.setBounds (area);
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (colours::panel);
-        g.setColour (colours::dim);
-        g.setFont (font (12.0f, true));
-        g.drawText ("CONTROLE", 16, 8, 90, 18, juce::Justification::left);
-        g.drawText (U ("AÇÃO"), 116, 8, 200, 18, juce::Justification::left);
-        g.drawText (U ("MÍNIMO"), 340, 8, 120, 18, juce::Justification::left);
-        g.drawText (U ("MÁXIMO  (menor que o mínimo = invertido)"), 480, 8, 240, 18, juce::Justification::left);
-    }
-
-private:
-    struct Row : juce::Component
-    {
-        MappingPanel& panel;
-        int index = -1;
-        juce::Label cc;
-        juce::ComboBox target;
-        juce::Slider low { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox },
-                     high { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
-        juce::TextButton remove { "X" };
-
-        explicit Row (MappingPanel& p) : panel (p)
-        {
-            for (auto& t : mappingTargets())
-                target.addItem (targetName (t), target.getNumItems() + 1);
-            low.setRange (0, 1, 0.01);
-            high.setRange (0, 1, 0.01);
-            target.onChange = [this] { if (auto* m = mapping()) m->target = mappingTargets()[target.getSelectedItemIndex()]; };
-            low.onValueChange = [this] { if (auto* m = mapping()) m->low = (float) low.getValue(); };
-            high.onValueChange = [this] { if (auto* m = mapping()) m->high = (float) high.getValue(); };
-            remove.onClick = [this]
-            {
-                if (mapping() == nullptr) return;
-                auto& list = panel.engine.concert->mappings;
-                list.erase (list.begin() + index);
-                panel.engine.setMappedControllers (list);
-            };
-            for (juce::Component* c : { (juce::Component*) &cc, (juce::Component*) &target, (juce::Component*) &low,
-                                        (juce::Component*) &high, (juce::Component*) &remove })
-                addAndMakeVisible (c);
-        }
-
-        Mapping* mapping()
-        {
-            auto& list = panel.engine.concert->mappings;
-            return juce::isPositiveAndBelow (index, (int) list.size()) ? &list[(size_t) index] : nullptr;
-        }
-
-        void show (int i)
-        {
-            index = i;
-            if (auto* m = mapping())
-            {
-                cc.setText ("CC " + juce::String (m->cc), juce::dontSendNotification);
-                target.setSelectedItemIndex (mappingTargets().indexOf (m->target), juce::dontSendNotification);
-                if (! low.isMouseButtonDown())  low.setValue (m->low, juce::dontSendNotification);
-                if (! high.isMouseButtonDown()) high.setValue (m->high, juce::dontSendNotification);
-            }
-        }
-
-        void resized() override
-        {
-            auto area = getLocalBounds().reduced (2, 4);
-            cc.setBounds (area.removeFromLeft (90));
-            target.setBounds (area.removeFromLeft (220));
-            area.removeFromLeft (8);
-            low.setBounds (area.removeFromLeft (132));
-            area.removeFromLeft (8);
-            high.setBounds (area.removeFromLeft (160));
-            remove.setBounds (area.removeFromRight (28));
-        }
-    };
-
-    int getNumRows() override { return (int) engine.concert->mappings.size(); }
-    void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
-    juce::Component* refreshComponentForRow (int row, bool, juce::Component* existing) override
-    {
-        auto* component = static_cast<Row*> (existing);
-        if (component == nullptr) component = new Row (*this);
-        component->setVisible (row < getNumRows());
-        component->show (row);
-        return component;
-    }
-    void timerCallback() override { list.updateContent(); }
-
-    Engine& engine;
-    std::function<void (juce::String)> learn;
-    juce::ListBox list;
-    juce::ComboBox picker;
-    juce::TextButton learnButton { U ("Aprender controle para esta ação") };
 };
 
 //==============================================================================

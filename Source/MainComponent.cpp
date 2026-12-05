@@ -77,7 +77,6 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     stageButton.setToggleState (true, juce::dontSendNotification);
     button (clickButton, U ("▾"), [this] { clickMenu(); });
     clickButton.setTooltip (U ("Saída e volume do metrônomo"));
-    button (midiButton, U ("MIDI ▾"), [this] { midiMenu(); });
     button (toolsButton, U ("Ferramentas ▾"), [this] { toolsMenu(); });
     button (settingsButton, "Ajustes do patch", [this] { showPatchSettings(); });
     button (playButton, U ("▶ Base"), [this] { togglePlayback(); });
@@ -117,6 +116,11 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     masterSlider.setSkewFactorFromMidPoint (-12.0);
     masterSlider.onValueChange = [this] { engine.concert->masterDb = (float) masterSlider.getValue(); };
     addAndMakeVisible (masterSlider);
+    masterSlider.target = "master";
+    playButton.target = "play";
+    metronomeButton.target = "metronome";
+    tapButton.target = "tap";
+    panicButton.target = "panic";
 
     patchList.setModel (this);
     patchList.setRowHeight (30);
@@ -195,7 +199,6 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     scanner.reset();
-    mappingWindow.reset();
     tunerWindow.reset();
     if (devicesEnabled)
     {
@@ -316,7 +319,6 @@ void MainComponent::toolsMenu()
     menu.addItem ("Buscar plug-ins", [this] { scanPlugins(); });
     menu.addSeparator();
     menu.addItem ("Afinador", [this] { showTuner(); });
-    menu.addItem (U ("Atribuições e mapeamentos MIDI"), [this] { showMappings(); });
     menu.addSeparator();
     menu.addItem (U ("Escolher base de playback deste patch…"), [this] { chooseTrack(); });
     auto* patch = engine.activePatch();
@@ -327,6 +329,8 @@ void MainComponent::toolsMenu()
     });
     menu.addSeparator();
     menu.addItem (engine.isRecording() ? U ("Parar gravação") : U ("Gravar a saída em WAV"), [this] { toggleRecording(); });
+    menu.addSubMenu (U ("MIDI: afinador"), midiItems ("tuner"));
+    menu.addSubMenu (U ("MIDI: gravar/parar"), midiItems ("record"));
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolsButton));
 }
 
@@ -374,13 +378,6 @@ void MainComponent::showTool (std::unique_ptr<juce::DocumentWindow>& window, con
     juce::Component::SafePointer<MainComponent> safe (this);
     auto* slot = &window;
     window = std::make_unique<ToolWindow> (title, content, [safe, slot] { if (safe != nullptr) slot->reset(); });
-}
-
-void MainComponent::showMappings()
-{
-    mappingWindow.reset();
-    showTool (mappingWindow, U ("Atribuições e mapeamentos"),
-              new MappingPanel (engine, [this] (juce::String target) { learn (target); }));
 }
 
 void MainComponent::showTuner()
@@ -467,7 +464,6 @@ void MainComponent::install (std::unique_ptr<Concert> concert, int index, double
     closePanel();
     clearMixer();
     closeEditors();
-    mappingWindow.reset();
     engine.setConcert (std::move (concert));
     engine.prepare (engine.sampleRate(), engine.blockSize());
     engine.bpm = bpm;
@@ -718,6 +714,11 @@ void MainComponent::patchMenu (Set& set, Patch* patch)
     closePanel();
     juce::PopupMenu menu;
     Set* s = &set;
+    for (auto [label, target] : { std::pair<const char*, const char*> { "MIDI: próximo patch", "next" },
+                                  { "MIDI: patch anterior", "prev" }, { "MIDI: próximo set", "nextSet" },
+                                  { "MIDI: set anterior", "prevSet" } })
+        menu.addSubMenu (U (label), midiItems (target));
+    menu.addSeparator();
     if (patch != nullptr)
     {
         menu.addItem ("Renomear patch", [this, patch]
@@ -1007,8 +1008,6 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
         s->output = r;
         safeThis->rebuildMixer();
     }));
-    if (! strip.isAux && p == engine.activePatch() && stripIndex < 8)
-        menu.addItem (U ("Aprender controle MIDI para este fader"), [this, stripIndex] { learnStripVolume (stripIndex); });
 
     if (strip.isAudio)
     {
@@ -1096,32 +1095,46 @@ void MainComponent::learn (const juce::String& target)
     setStatus (U ("Mova no seu controlador o botão para: ") + targetName (target));
 }
 
-void MainComponent::learnStripVolume (int stripIndex)
-{
-    learn ("vol" + juce::String (stripIndex));
-}
-
-void MainComponent::midiMenu()
+juce::PopupMenu MainComponent::midiItems (const juce::String& target)
 {
     juce::PopupMenu menu;
-    menu.addItem (U ("Atribuições e mapeamentos…"), [this] { showMappings(); });
-    menu.addSectionHeader (U ("Aprender controle MIDI para…"));
     auto& maps = engine.concert->mappings;
-    for (auto& t : mappingTargets())
+    juce::String current;
+    bool inverted = false;
+    for (auto& m : maps)
+        if (m.target == target) { current = "CC " + juce::String (m.cc); inverted = m.low > m.high; }
+
+    menu.addSectionHeader (targetName (target) + (current.isEmpty() ? juce::String() : "  [" + current + "]"));
+    menu.addItem (U ("Aprender MIDI CC"), [this, target] { learn (target); });
+    if (engine.learning)
+        menu.addItem (U ("Cancelar aprendizado"), [this] { engine.learning = false; setStatus ({}); });
+
+    const bool continuous = target == "master" || target.contains ("vol") || target.contains ("pan") || target.startsWith ("aux");
+    if (continuous)
+        menu.addItem ("Inverter o curso", current.isNotEmpty(), inverted, [this, target]
+        {
+            for (auto& m : engine.concert->mappings)
+                if (m.target == target) std::swap (m.low, m.high);
+        });
+    menu.addItem (U ("Remover ") + (current.isEmpty() ? juce::String ("CC") : current), current.isNotEmpty(), false, [this, target]
     {
-        juce::String suffix;
-        for (auto& m : maps)
-            if (m.target == t) suffix = "   [CC " + juce::String (m.cc) + "]";
-        menu.addItem (targetName (t) + suffix, [this, t] { learn (t); });
-    }
+        auto& all = engine.concert->mappings;
+        for (auto it = all.begin(); it != all.end();)
+            it = it->target == target ? all.erase (it) : std::next (it);
+        engine.setMappedControllers (all);
+    });
     menu.addSeparator();
-    menu.addItem (U ("Cancelar aprendizado"), engine.learning.load(), false, [this] { engine.learning = false; setStatus ({}); });
-    menu.addItem (U ("Apagar todos os mapeamentos"), ! maps.empty(), false, [this]
+    menu.addItem (U ("Apagar todos os MIDI CC do concerto"), ! maps.empty(), false, [this]
     {
         engine.concert->mappings.clear();
         engine.setMappedControllers ({});
     });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (midiButton));
+    return menu;
+}
+
+void MainComponent::showMidiMenu (juce::Component& control, const juce::String& target)
+{
+    midiItems (target).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (control));
 }
 
 void MainComponent::applyController (int cc, int value)
@@ -1152,14 +1165,30 @@ void MainComponent::applyController (int cc, int value)
         const float amount = m.low + (m.high - m.low) * (float) value / 127.0f;
         const float db = juce::jmap (std::sqrt (juce::jlimit (0.0f, 1.0f, amount)), -60.0f, 6.0f);
         const int i = t.retainCharacters ("0123456789").getIntValue();
-        auto* patch = engine.activePatch();
-        Strip* strip = patch != nullptr && i < (int) patch->strips.size() ? patch->strips[(size_t) i].get() : nullptr;
 
-        if (t.startsWith ("vol"))  { if (strip != nullptr) strip->gainDb = db; }
-        else if (t.startsWith ("pan"))  { if (strip != nullptr) strip->pan = amount * 2.0f - 1.0f; }
-        else if (t.startsWith ("mute")) { if (strip != nullptr && rising) { strip->mute = ! strip->mute; rebuildMixer(); } }
-        else if (t.startsWith ("solo")) { if (strip != nullptr && rising) { strip->solo = ! strip->solo; rebuildMixer(); } }
-        else if (t.startsWith ("aux"))  { auto& aux = engine.concert->aux->strips; if (i < (int) aux.size()) aux[(size_t) i]->gainDb = db; }
+        if (t.startsWith ("vs"))   // faixas e transporte do modo VS
+        {
+            if (t == "vsstop") { if (rising) { engine.multitrack.stop(); engine.multitrack.seek (0); } continue; }
+            auto* song = engine.multitrack.song();
+            if (song == nullptr || i >= (int) song->tracks.size()) continue;
+            auto& track = *song->tracks[(size_t) i];
+            if (t.startsWith ("vsvol"))                  track.gainDb = db;
+            else if (t.startsWith ("vsmute") && rising)  track.mute = ! track.mute;
+            else if (t.startsWith ("vssolo") && rising)  track.solo = ! track.solo;
+            continue;
+        }
+
+        // canais: do patch ativo, "g" = do concerto, "x" = auxiliares ("auxN" é o volume do auxiliar)
+        const bool isAux = t.startsWith ("aux") || t.startsWith ("x");
+        auto* patch = t.startsWith ("g") ? engine.concert->global.get()
+                    : isAux ? engine.concert->aux.get() : engine.activePatch();
+        Strip* strip = patch != nullptr && i < (int) patch->strips.size() ? patch->strips[(size_t) i].get() : nullptr;
+        const auto what = t.startsWith ("g") || t.startsWith ("x") ? t.substring (1) : t;
+
+        if (what.startsWith ("vol") || what.startsWith ("aux")) { if (strip != nullptr) strip->gainDb = db; }
+        else if (what.startsWith ("pan") && t != "panic")  { if (strip != nullptr) strip->pan = amount * 2.0f - 1.0f; }
+        else if (what.startsWith ("mute")) { if (strip != nullptr && rising) { strip->mute = ! strip->mute; rebuildMixer(); } }
+        else if (what.startsWith ("solo")) { if (strip != nullptr && rising) { strip->solo = ! strip->solo; rebuildMixer(); } }
         else if (t == "master") { engine.concert->masterDb = db; masterSlider.setValue (db, juce::dontSendNotification); }
         else if (! rising) continue;
         else if (t == "next") step (1);
@@ -1549,7 +1578,6 @@ void MainComponent::resized()
     place (fileButton, 104, 14);
     place (stageButton, 62, 0);
     place (vsButton, 48, 12);
-    place (midiButton, 70);
     place (toolsButton, 132);
     place (audioButton, 104);
     panicButton.setBounds (top.removeFromRight (84));

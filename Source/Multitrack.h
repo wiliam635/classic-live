@@ -61,6 +61,7 @@ struct Song
 {
     juce::String name { "Nova música" };
     std::vector<std::unique_ptr<TrackInfo>> tracks;
+    std::vector<double> beats;   // segundos de cada batida; vazio = ainda não detectadas
 };
 
 //==============================================================================
@@ -98,6 +99,7 @@ public:
         const juce::ScopedLock sl (lock);
         voices = std::move (next);
         loaded = &song;
+        beats = song.beats;
         length = longest;
         position = 0.0;
         prime();
@@ -111,6 +113,7 @@ public:
         playing = false;
         old.swap (voices);
         loaded = nullptr;
+        beats.clear();
         length = 0.0;
         position = 0.0;
     }
@@ -122,6 +125,34 @@ public:
         const juce::ScopedLock sl (lock);
         position = juce::jlimit (0.0, length.load(), seconds);
         prime();
+    }
+
+    // Troca o mapa de batidas da música carregada.
+    void setBeats (std::vector<double> next)
+    {
+        if (loaded != nullptr) loaded->beats = next;
+        const juce::ScopedLock sl (lock);
+        beats.swap (next);
+    }
+
+    // Thread de áudio: amostra (0..n-1) em que cai uma batida neste bloco, ou -1.
+    // Chamar antes de process(). `number` recebe a ordem da batida na música.
+    int beatInBlock (int n, double deviceRate, int& number) const
+    {
+        const juce::ScopedTryLock sl (lock);
+        if (! sl.isLocked() || ! playing) return -1;
+        const double start = position;
+        const auto at = std::lower_bound (beats.begin(), beats.end(), start);
+        if (at == beats.end() || *at >= start + n / deviceRate) return -1;
+        number = (int) (at - beats.begin());
+        return juce::jlimit (0, n - 1, (int) ((*at - start) * deviceRate));
+    }
+
+    // Há batidas e a música está tocando: o metrônomo segue a música.
+    bool followsBeats() const
+    {
+        const juce::ScopedTryLock sl (lock);
+        return sl.isLocked() && playing && ! beats.empty();
     }
 
     bool isPlaying() const     { return playing; }
@@ -200,6 +231,7 @@ private:
     juce::AudioFormatManager formats;
     juce::TimeSliceThread thread { "multitrack" };
     juce::CriticalSection lock;
+    std::vector<double> beats;
     std::vector<std::unique_ptr<Voice>> voices;
     juce::AudioBuffer<float> scratch, out;
     Song* loaded = nullptr;

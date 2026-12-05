@@ -80,8 +80,6 @@ public:
             juce::LookAndFeel::setDefaultLookAndFeel (&theme);
             {
                 Engine engine;
-                engine.concert->mappings = { { 20, "next", 0.0f, 1.0f }, { 74, "knob0", 0.2f, 0.8f }, { 74, "aux0", 1.0f, 0.0f } };
-                MappingPanel mappings (engine, [] (juce::String) {});
                 TunerPanel tuner (engine, 2);
                 const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
                 auto write = [&folder] (juce::Component& c, const char* name)
@@ -90,7 +88,6 @@ public:
                     if (out != nullptr)
                         juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), *out);
                 };
-                write (mappings, "mapeamentos.png");
                 write (tuner, "afinador.png");
             }
             juce::LookAndFeel::setDefaultLookAndFeel (nullptr);

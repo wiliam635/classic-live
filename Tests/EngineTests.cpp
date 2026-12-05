@@ -1,3 +1,4 @@
+#include "../Source/Beats.h"
 #include "../Source/Host.h"
 #include "../Source/Tuner.h"
 #include "TestPlugins.h"
@@ -290,6 +291,24 @@ int main (int argc, char** argv)
         engine.clickOutput = route::main;
         engine.multitrack.unload();
         wav.deleteFile();
+
+        // batidas: andamento acelerando de 90 para 120
+        std::vector<float> pulse (44100 * 40, 0.0f);
+        std::vector<double> truth;
+        for (double t = 0.3; t < 39.5; t += 60.0 / (90.0 + 30.0 * t / 40.0))
+        {
+            truth.push_back (t);
+            for (int i = 0, s = (int) (t * 44100); i < 3000 && s + i < (int) pulse.size(); ++i)
+                pulse[(size_t) (s + i)] += (float) (0.7 * std::exp (-i / 500.0) * std::sin (i * 0.012));
+        }
+        const auto found = beats::detect (pulse.data(), (int) pulse.size(), 44100.0);
+        int hits = 0;
+        for (double t : truth)
+            for (double f : found)
+                if (std::abs (f - t) < 0.06) { ++hits; break; }
+        check (hits >= (int) truth.size() - 2, "batidas acompanham o andamento variavel");
+        check (std::abs (beats::bpmAt (found, 2.0) - 92.0) < 4.0 && std::abs (beats::bpmAt (found, 38.0) - 118.0) < 4.0,
+               "bpm muda ao longo da musica");
     }
 
     // gravar e abrir
