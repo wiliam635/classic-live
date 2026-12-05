@@ -309,6 +309,25 @@ int main (int argc, char** argv)
         check (hits >= (int) truth.size() - 2, "batidas acompanham o andamento variavel");
         check (std::abs (beats::bpmAt (found, 2.0) - 92.0) < 4.0 && std::abs (beats::bpmAt (found, 38.0) - 118.0) < 4.0,
                "bpm muda ao longo da musica");
+
+        // introducao sem bateria: so vazamento nela e notas esparsas, no tempo, nos outros instrumentos
+        std::vector<float> drums (44100 * 48, 0.0f), rest (44100 * 48, 0.0f);
+        juce::Random random (3);
+        for (auto& v : drums) v = (random.nextFloat() - 0.5f) * 0.006f;
+        auto hit = [] (std::vector<float>& x, double t, float level)
+        {
+            for (int i = 0, s = (int) (t * 44100); i < 3000 && s + i < (int) x.size(); ++i)
+                x[(size_t) (s + i)] += (float) (level * std::exp (-i / 500.0) * std::sin (i * 0.012));
+        };
+        for (double t = 20.25; t < 47.5; t += 0.5) hit (drums, t, 0.7f);
+        for (double t = 0.25; t < 20.0; t += 1.0) hit (rest, t, 0.4f);
+        const auto grid = beats::detect (drums.data(), (int) drums.size(), 44100.0, rest.data());
+        int onGrid = 0;
+        for (double t = 2.25; t < 20.0; t += 0.5)
+            for (double f : grid)
+                if (std::abs (f - t) < 0.07) { ++onGrid; break; }
+        check (onGrid >= 33 && std::abs (beats::bpmAt (grid, 5.0) - 120.0) < 4.0,
+               "trecho sem bateria segue o andamento da bateria");
     }
 
     // gravar e abrir

@@ -8,52 +8,90 @@
 
 namespace cl::beats
 {
-// Instantes (em segundos) de cada batida; vazio se não houver pulso reconhecível.
-inline std::vector<double> detect (const float* audio, int numSamples, double sampleRate)
+// Força de ataque (aumento de energia em graves, médios e agudos), 100 quadros por segundo.
+inline std::vector<float> onsets (const float* audio, int frames, int hop, double sampleRate)
 {
-    const int hop = (int) std::lround (sampleRate / 100.0);   // 100 quadros por segundo
+    std::vector<float> onset ((size_t) frames, 0.0f);
+    const float low = (float) (1.0 - std::exp (-6.2831853 * 150.0 / sampleRate));
+    const float high = (float) (1.0 - std::exp (-6.2831853 * 2500.0 / sampleRate));
+    float a = 0, b = 0, previous[3] {};
+    for (int f = 0; f < frames; ++f)
+    {
+        double energy[3] {};
+        for (int i = f * hop; i < (f + 1) * hop; ++i)
+        {
+            const float x = audio[i];
+            a += low * (x - a);
+            b += high * (x - b);
+            const float band[3] { a, b - a, x - b };
+            for (int k = 0; k < 3; ++k) energy[k] += (double) band[k] * band[k];
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            const float level = (float) std::log1p (1000.0 * std::sqrt (energy[k] / hop));
+            if (f > 0) onset[(size_t) f] += std::max (0.0f, level - previous[k]);
+            previous[k] = level;
+        }
+    }
+    // tira a média local e normaliza
+    std::vector<double> sum ((size_t) frames + 1, 0.0);
+    for (int f = 0; f < frames; ++f) sum[(size_t) f + 1] = sum[(size_t) f] + onset[(size_t) f];
+    double square = 0;
+    for (int f = 0; f < frames; ++f)
+    {
+        const int from = std::max (0, f - 50), to = std::min (frames, f + 51);
+        onset[(size_t) f] = std::max (0.0f, onset[(size_t) f] - (float) ((sum[(size_t) to] - sum[(size_t) from]) / (to - from)));
+        square += (double) onset[(size_t) f] * onset[(size_t) f];
+    }
+    const float deviation = (float) std::sqrt (square / frames);
+    if (deviation < 1.0e-4f) return std::vector<float> ((size_t) frames, 0.0f);
+    for (auto& v : onset) v /= deviation;
+    return onset;
+}
+
+// Onde o sinal está de fato tocando (e não só vazamento): 1 ou 0 por quadro.
+inline std::vector<float> presence (const float* audio, int frames, int hop)
+{
+    std::vector<double> level ((size_t) frames);
+    for (int f = 0; f < frames; ++f)
+    {
+        double e = 0;
+        for (int i = f * hop; i < (f + 1) * hop; ++i) e += (double) audio[i] * audio[i];
+        level[(size_t) f] = std::sqrt (e / hop);
+    }
+    // maior valor em ±1,5 s, comparado ao volume típico dos ataques da música
+    std::vector<double> around ((size_t) frames);
+    for (int f = 0; f < frames; ++f)
+        around[(size_t) f] = *std::max_element (level.begin() + std::max (0, f - 150), level.begin() + std::min (frames, f + 151));
+    auto sorted = around;
+    std::sort (sorted.begin(), sorted.end());
+    const double threshold = std::max (1.0e-4, 0.12 * sorted[(size_t) (frames * 9 / 10)]);
+    std::vector<float> on ((size_t) frames);
+    for (int f = 0; f < frames; ++f) on[(size_t) f] = around[(size_t) f] > threshold ? 1.0f : 0.0f;
+    return on;
+}
+
+// Instantes (em segundos) de cada batida; vazio se não houver pulso reconhecível.
+// `audio` é a bateria (ou click) quando existir, e `others` o restante, usado onde ela se cala.
+inline std::vector<double> detect (const float* audio, int numSamples, double sampleRate,
+                                   const float* others = nullptr)
+{
+    const int hop = (int) std::lround (sampleRate / 100.0);
     if (hop <= 0 || numSamples / hop < 400) return {};
     const int frames = numSamples / hop;
     const double fps = sampleRate / hop;
 
-    // 1. força de ataque: aumento de energia em graves, médios e agudos
-    std::vector<float> onset ((size_t) frames, 0.0f);
+    // 1. ataques da bateria; nos trechos sem ela, os dos outros instrumentos, com peso menor
+    auto onset = onsets (audio, frames, hop, sampleRate);
+    std::vector<float> reliable ((size_t) frames, 1.0f);
+    if (others != nullptr)
     {
-        const float low = (float) (1.0 - std::exp (-6.2831853 * 150.0 / sampleRate));
-        const float high = (float) (1.0 - std::exp (-6.2831853 * 2500.0 / sampleRate));
-        float a = 0, b = 0, previous[3] {};
+        reliable = presence (audio, frames, hop);
+        const auto rest = onsets (others, frames, hop, sampleRate);
         for (int f = 0; f < frames; ++f)
-        {
-            double energy[3] {};
-            for (int i = f * hop; i < (f + 1) * hop; ++i)
-            {
-                const float x = audio[i];
-                a += low * (x - a);
-                b += high * (x - b);
-                const float band[3] { a, b - a, x - b };
-                for (int k = 0; k < 3; ++k) energy[k] += (double) band[k] * band[k];
-            }
-            for (int k = 0; k < 3; ++k)
-            {
-                const float level = (float) std::log1p (1000.0 * std::sqrt (energy[k] / hop));
-                if (f > 0) onset[(size_t) f] += std::max (0.0f, level - previous[k]);
-                previous[k] = level;
-            }
-        }
-        // tira a média local e normaliza
-        std::vector<double> sum ((size_t) frames + 1, 0.0);
-        for (int f = 0; f < frames; ++f) sum[(size_t) f + 1] = sum[(size_t) f] + onset[(size_t) f];
-        double square = 0;
-        for (int f = 0; f < frames; ++f)
-        {
-            const int from = std::max (0, f - 50), to = std::min (frames, f + 51);
-            onset[(size_t) f] = std::max (0.0f, onset[(size_t) f] - (float) ((sum[(size_t) to] - sum[(size_t) from]) / (to - from)));
-            square += (double) onset[(size_t) f] * onset[(size_t) f];
-        }
-        const float deviation = (float) std::sqrt (square / frames);
-        if (deviation < 1.0e-4f) return {};
-        for (auto& v : onset) v /= deviation;
+            if (reliable[(size_t) f] == 0.0f) onset[(size_t) f] = 0.2f * rest[(size_t) f];
     }
+    if (*std::max_element (onset.begin(), onset.end()) <= 0.0f) return {};
 
     // 2. período em janelas de 8 s (60 a 200 BPM), com caminho suave entre elas
     const int minLag = (int) (fps * 60.0 / 200.0), maxLag = (int) (fps * 60.0 / 60.0) + 1;
@@ -62,6 +100,32 @@ inline std::vector<double> detect (const float* audio, int numSamples, double sa
     const int windows = 1 + std::max (0, (frames - window + step - 1) / step);
     std::vector<float> score ((size_t) (windows * lags), 0.0f);
     std::vector<int> from ((size_t) (windows * lags), 0);
+    // andamento dominante onde há bateria: impede saltar entre a contagem simples e a dobrada
+    int lowest = 0, highest = lags - 1;
+    {
+        std::vector<double> total ((size_t) lags, 0.0);
+        std::vector<float> ac ((size_t) (maxLag * 2 + 2), 0.0f);
+        for (int lag = minLag; lag < (int) ac.size() && lag < frames; ++lag)
+        {
+            double s = 0;
+            for (int i = 0; i + lag < frames; ++i)
+                s += (double) onset[(size_t) i] * onset[(size_t) (i + lag)] * reliable[(size_t) i] * reliable[(size_t) (i + lag)];
+            ac[(size_t) lag] = (float) s;
+        }
+        // janelas curtas toleram o andamento variar: soma os vizinhos de cada período
+        for (int l = 0; l < lags; ++l)
+        {
+            const int lag = minLag + l;
+            const float octaves = (float) std::log2 (60.0 * fps / lag / 120.0);
+            double here = 0;
+            for (int d = -1; d <= 1; ++d)
+                here += ac[(size_t) std::max (minLag, lag + d)] + 0.5 * ac[(size_t) (lag * 2 + d)];
+            total[(size_t) l] = here * std::exp (-0.5 * octaves * octaves / 0.81);
+        }
+        const int best = minLag + (int) (std::max_element (total.begin(), total.end()) - total.begin());
+        lowest = std::max (0, (int) (best / 1.35) - minLag);
+        highest = std::min (lags - 1, (int) (best * 1.35) - minLag);
+    }
     for (int w = 0; w < windows; ++w)
     {
         const int start = std::min (w * step, frames - window);
@@ -81,6 +145,10 @@ inline std::vector<double> detect (const float* audio, int numSamples, double sa
             here[(size_t) l] = (ac[(size_t) lag] + 0.5f * ac[(size_t) (lag * 2)]) * std::exp (-0.5f * octaves * octaves / 0.81f);
             top = std::max (top, here[(size_t) l]);
         }
+        float clarity = 0;
+        for (int i = start; i < start + window; ++i) clarity += reliable[(size_t) i];
+        clarity /= (float) window;
+        const float weight = 0.02f + clarity * clarity;
         for (int l = 0; l < lags; ++l)
         {
             float best = 0;
@@ -95,7 +163,7 @@ inline std::vector<double> detect (const float* audio, int numSamples, double sa
                     if (value > best) { best = value; arg = p; }
                 }
             }
-            score[(size_t) (w * lags + l)] = best + here[(size_t) l] / top;
+            score[(size_t) (w * lags + l)] = l < lowest || l > highest ? -1.0e9f : best + weight * here[(size_t) l] / top;
             from[(size_t) (w * lags + l)] = arg;
         }
     }
@@ -124,7 +192,7 @@ inline std::vector<double> detect (const float* audio, int numSamples, double sa
         for (int p = std::max (0, f - (int) (period * 2.0f)); p <= f - (int) (period * 0.5f); ++p)
         {
             const float error = std::log ((float) (f - p) / period);
-            const float value = total[(size_t) p] - 100.0f * error * error;
+            const float value = total[(size_t) p] - (reliable[(size_t) f] > 0 ? 100.0f : 400.0f) * error * error;
             if (value > best) { best = value; back[(size_t) f] = p; }
         }
         total[(size_t) f] = onset[(size_t) f] + best;
@@ -136,6 +204,16 @@ inline std::vector<double> detect (const float* audio, int numSamples, double sa
         result.push_back ((at + 0.5) / fps);
     std::reverse (result.begin(), result.end());
     if (result.size() < 8) return {};
+
+    // início e fim sem ataques seguem no andamento do trecho vizinho
+    {
+        auto gap = [&result] (size_t from) { return (result[from + 7] - result[from]) / 7.0; };
+        const double head = gap (0), foot = gap (result.size() - 8), length = (double) frames / fps;
+        std::vector<double> before;
+        for (double t = result.front() - head; t > 0.0; t -= head) before.push_back (t);
+        result.insert (result.begin(), before.rbegin(), before.rend());
+        for (double t = result.back() + foot; t < length; t += foot) result.push_back (t);
+    }
 
     // suaviza o tremor de um quadro sem perder as mudanças de andamento
     const auto raw = result;
@@ -183,10 +261,17 @@ class Job : public juce::Thread
 public:
     Job (juce::StringArray names, juce::StringArray paths) : juce::Thread ("batidas")
     {
+        int lead = -1;
         for (auto* wanted : { "click", "drum", "bateria" })
-            for (int i = 0; i < names.size() && files.isEmpty(); ++i)
-                if (names[i].containsIgnoreCase (wanted)) files.add (paths[i]);
-        if (files.isEmpty()) files = paths;
+            for (int i = 0; i < names.size() && lead < 0; ++i)
+                if (names[i].containsIgnoreCase (wanted)) lead = i;
+        if (lead < 0) files = paths;
+        else
+        {
+            files.add (paths[lead]);
+            for (int i = 0; i < paths.size(); ++i)
+                if (i != lead && ! names[i].containsIgnoreCase ("click")) others.add (paths[i]);
+        }
     }
     ~Job() override { stopThread (10000); }
 
@@ -197,31 +282,43 @@ public:
     {
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
-        std::vector<float> mono;
         double rate = 0;
-        juce::AudioBuffer<float> block (2, 1 << 15);
-        for (auto& path : files)
+        auto sum = [&] (const juce::StringArray& paths)
         {
-            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File (path)));
-            if (reader == nullptr) continue;
-            if (rate == 0) rate = reader->sampleRate;
-            if (std::abs (reader->sampleRate - rate) > 1.0) continue;
-            const auto length = std::min (reader->lengthInSamples, (juce::int64) (rate * 1200.0));
-            if ((juce::int64) mono.size() < length) mono.resize ((size_t) length, 0.0f);
-            for (juce::int64 at = 0; at < length && ! threadShouldExit(); at += block.getNumSamples())
+            std::vector<float> mono;
+            juce::AudioBuffer<float> block (2, 1 << 15);
+            for (auto& path : paths)
             {
-                const int n = (int) std::min ((juce::int64) block.getNumSamples(), length - at);
-                reader->read (&block, 0, n, at, true, true);
-                for (int i = 0; i < n; ++i)
-                    mono[(size_t) (at + i)] += 0.5f * (block.getSample (0, i) + block.getSample (1, i));
+                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File (path)));
+                if (reader == nullptr) continue;
+                if (rate == 0) rate = reader->sampleRate;
+                if (std::abs (reader->sampleRate - rate) > 1.0) continue;
+                const auto length = std::min (reader->lengthInSamples, (juce::int64) (rate * 1200.0));
+                if ((juce::int64) mono.size() < length) mono.resize ((size_t) length, 0.0f);
+                for (juce::int64 at = 0; at < length && ! threadShouldExit(); at += block.getNumSamples())
+                {
+                    const int n = (int) std::min ((juce::int64) block.getNumSamples(), length - at);
+                    reader->read (&block, 0, n, at, true, true);
+                    for (int i = 0; i < n; ++i)
+                        mono[(size_t) (at + i)] += 0.5f * (block.getSample (0, i) + block.getSample (1, i));
+                }
             }
+            return mono;
+        };
+        auto lead = sum (files);
+        auto rest = sum (others);
+        if (! rest.empty())
+        {
+            const auto length = std::max (lead.size(), rest.size());
+            lead.resize (length, 0.0f);
+            rest.resize (length, 0.0f);
         }
         if (! threadShouldExit() && rate > 0)
-            result = detect (mono.data(), (int) mono.size(), rate);
+            result = detect (lead.data(), (int) lead.size(), rate, rest.empty() ? nullptr : rest.data());
         finished = true;
     }
 
 private:
-    juce::StringArray files;
+    juce::StringArray files, others;
 };
 } // namespace cl::beats
