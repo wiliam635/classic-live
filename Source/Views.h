@@ -135,6 +135,7 @@ public:
         g.setFont (font (10.0f));
         g.drawText ("PAN", pan.getX(), pan.getBottom() - 2, pan.getWidth(), 12, juce::Justification::centred);
         drawMeter (g, meter.toFloat(), strip.peak, true);
+        drawFaderScale (g, gain, scale);
     }
 
     void resized() override
@@ -160,6 +161,7 @@ public:
         solo.setBounds (buttons.reduced (3, 0));
         area.removeFromBottom (4);
         meter = area.removeFromRight (10).withTrimmedBottom (20);
+        scale = area.removeFromRight (22);
         gain.setBounds (area);
     }
 
@@ -175,6 +177,6 @@ private:
     juce::Component list;
     juce::Viewport viewport;
     Assignable<juce::Slider> pan, gain;
-    juce::Rectangle<int> meter;
+    juce::Rectangle<int> meter, scale;
 };
 } // namespace cl

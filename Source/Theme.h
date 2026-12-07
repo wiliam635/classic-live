@@ -17,6 +17,20 @@ inline juce::Font font (float height, bool bold = false)
     return juce::Font (juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain));
 }
 
+// Escala em dB ao lado de um fader vertical (dentro de `area`, alinhada ao curso do fader).
+inline void drawFaderScale (juce::Graphics& g, const juce::Slider& fader, juce::Rectangle<int> area)
+{
+    g.setFont (font (9.5f));
+    for (const double db : { 12.0, 6.0, 0.0, -6.0, -12.0, -18.0, -24.0, -30.0, -40.0, -60.0 })
+    {
+        if (db < fader.getMinimum() || db > fader.getMaximum()) continue;
+        const int y = fader.getY() + (int) fader.getPositionOfValue (db);
+        g.setColour (db == 0.0 ? colours::text : colours::dim);
+        g.fillRect (area.getX(), y, 4, 1);
+        g.drawText (juce::String ((int) std::abs (db)), area.getX() + 5, y - 6, area.getWidth() - 5, 12, juce::Justification::left);
+    }
+}
+
 class Theme : public juce::LookAndFeel_V4
 {
 public:
@@ -59,6 +73,42 @@ public:
         g.fillRoundedRectangle (area, 5.0f);
         g.setColour (colours::line);
         g.drawRoundedRectangle (area, 5.0f, 1.0f);
+    }
+
+    // Fader vertical: trilho escuro e botão (capa) com ranhuras, como numa mesa.
+    int getSliderThumbRadius (juce::Slider& s) override
+    {
+        if (s.getSliderStyle() == juce::Slider::LinearVertical)
+            return juce::jlimit (9, 17, s.getHeight() / 8);
+        return LookAndFeel_V4::getSliderThumbRadius (s);
+    }
+
+    void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle style, juce::Slider& s) override
+    {
+        if (style != juce::Slider::LinearVertical)
+        {
+            LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, s);
+            return;
+        }
+        const float cx = (float) x + (float) w * 0.5f;
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (cx - 2.5f, (float) y, 5.0f, (float) h, 2.0f);
+        g.setColour (colours::accent.withAlpha (s.isEnabled() ? 0.55f : 0.2f));
+        g.fillRoundedRectangle (cx - 1.5f, pos, 3.0f, (float) (y + h) - pos, 1.5f);
+
+        const float capH = (float) getSliderThumbRadius (s) * 2.0f, capW = juce::jmin ((float) w - 2.0f, 30.0f);
+        const juce::Rectangle<float> cap (cx - capW * 0.5f, pos - capH * 0.5f, capW, capH);
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillRoundedRectangle (cap.translated (0.0f, 2.0f), 3.0f);
+        g.setGradientFill ({ juce::Colour (0xffd9dbde), cap.getX(), cap.getY(),
+                             juce::Colour (0xff6f737a), cap.getX(), cap.getBottom(), false });
+        g.fillRoundedRectangle (cap, 3.0f);
+        g.setColour (juce::Colours::black.withAlpha (0.35f));
+        for (float line = cap.getY() + 4.0f; line < cap.getBottom() - 3.0f; line += 3.0f)
+            g.fillRect (cap.getX() + 3.0f, line, cap.getWidth() - 6.0f, 1.0f);
+        g.setColour (juce::Colours::white);
+        g.fillRect (cap.getX() + 2.0f, pos - 1.0f, cap.getWidth() - 4.0f, 2.0f);
     }
 
     juce::Font getTextButtonFont (juce::TextButton&, int height) override

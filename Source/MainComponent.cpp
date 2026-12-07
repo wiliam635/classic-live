@@ -1531,6 +1531,7 @@ void MainComponent::paint (juce::Graphics& g)
     g.setFont (font (11.0f, true));
     g.drawText ("GERAL", masterArea.withHeight (22), juce::Justification::centred);
     drawMeter (g, meterArea.toFloat(), engine.masterPeak, true);
+    drawFaderScale (g, masterSlider, masterScale);
 
     // barra de status
     g.setColour (colours::panel);
@@ -1607,7 +1608,8 @@ void MainComponent::resized()
     auto m = masterArea.reduced (8);
     m.removeFromTop (18);
     meterArea = m.removeFromRight (14).withTrimmedBottom (20);
-    masterSlider.setBounds (m);
+    masterScale = m.removeFromRight (24);
+    masterSlider.setBounds (m.withSizeKeepingCentre (juce::jmin (m.getWidth(), 90), m.getHeight()));
 
     settingsButton.setBounds (displayArea.getRight() - 146, displayArea.getY() + 10, 134, 26);
     playButton.setBounds (displayArea.getRight() - 252, displayArea.getY() + 10, 100, 26);

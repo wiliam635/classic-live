@@ -267,7 +267,7 @@ private:
     // Uma linha da linha do tempo: medidor, bloco colorido com a onda e, à direita, o canal.
     struct Lane : juce::Component
     {
-        static constexpr int meterWidth = 40, panelWidth = 176, minHeight = 84, maxHeight = 128;
+        static constexpr int meterWidth = 40, panelWidth = 196, minHeight = 110, maxHeight = 150;
 
         Lane (VSView& v, TrackInfo& t, juce::Colour c, int index)
             : owner (v), info (t), colour (c), thumbnail (256, v.formats, v.cache)
@@ -276,17 +276,17 @@ private:
             mute.target = "vsmute" + juce::String (index);
             solo.target = "vssolo" + juce::String (index);
             thumbnail.setSource (new juce::FileInputSource (juce::File (info.file)));
-            gain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            gain.setSliderStyle (juce::Slider::LinearVertical);
             gain.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
             gain.setPopupDisplayEnabled (true, false, &v);
+            gain.setTooltip (U ("Volume (duplo clique volta a 0 dB)"));
             gain.setTextValueSuffix (" dB");
             gain.setRange (-60.0, 12.0, 0.1);
             gain.setSkewFactorFromMidPoint (-12.0);
             gain.setDoubleClickReturnValue (true, 0.0);
             gain.setValue (info.gainDb, juce::dontSendNotification);
             gain.setScrollWheelEnabled (false);   // a roda rola as faixas
-            gain.setColour (juce::Slider::rotarySliderFillColourId, juce::Colour (0xff3fd9c4));
-            gain.onValueChange = [this] { info.gainDb = (float) gain.getValue(); };
+            gain.onValueChange = [this] { info.gainDb = (float) gain.getValue(); repaint (dbText); };
             for (auto* b : { &mute, &solo })
             {
                 b->setClickingTogglesState (true);
@@ -363,16 +363,20 @@ private:
 
             g.setColour (colours::panel);
             g.fillRect (getLocalBounds().removeFromRight (panelWidth - 3).withTrimmedBottom (3));
-            g.setColour (colours::dim);
-            g.setFont (font (11.0f));
-            g.drawText ("Volume", gain.getX(), gain.getBottom(), gain.getWidth(), 14, juce::Justification::centred);
+            drawFaderScale (g, gain, scale);
+            g.setColour (colours::text);
+            g.setFont (font (12.0f));
+            g.drawText (juce::String (info.gainDb.load(), 1) + " dB", dbText, juce::Justification::centred);
         }
 
         void resized() override
         {
             auto panel = getLocalBounds().removeFromRight (panelWidth - 3).withTrimmedBottom (3).reduced (6, 4);
-            gain.setBounds (panel.removeFromLeft (62).withSizeKeepingCentre (62, 68).withTrimmedBottom (14));
-            panel.removeFromLeft (6);
+            auto faderColumn = panel.removeFromLeft (40);
+            scale = panel.removeFromLeft (24);
+            gain.setBounds (faderColumn);
+            panel.removeFromLeft (4);
+            dbText = panel.withHeight (18).withY (panel.getBottom() - 18);
             panel = panel.withSizeKeepingCentre (panel.getWidth(), 50);
             auto top = panel.removeFromTop (23);
             const int third = top.getWidth() / 3;
@@ -396,6 +400,7 @@ private:
         Assignable<juce::Slider> gain;
         Assignable<juce::TextButton> mute { "M" }, solo { "S" };
         juce::TextButton output, remove { U ("✕") };
+        juce::Rectangle<int> scale, dbText;
         int cursor = 0;
     };
 
@@ -451,8 +456,11 @@ private:
             if (! lane->thumbnail.isFullyLoaded()) lane->repaint (area);
             lane->repaint (lane->meters());
             // acompanha o que um MIDI CC tenha mudado
-            if (! lane->gain.isMouseButtonDown())
+            if (! lane->gain.isMouseButtonDown() && lane->gain.getValue() != lane->info.gainDb)
+            {
                 lane->gain.setValue (lane->info.gainDb, juce::dontSendNotification);
+                lane->repaint (lane->dbText);
+            }
             if (lane->mute.getToggleState() != lane->info.mute || lane->solo.getToggleState() != lane->info.solo)
             {
                 lane->mute.setToggleState (lane->info.mute, juce::dontSendNotification);

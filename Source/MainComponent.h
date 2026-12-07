@@ -139,6 +139,6 @@ private:
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
     std::unique_ptr<juce::DocumentWindow> tunerWindow;
 
-    juce::Rectangle<int> displayArea, masterArea, sidebarArea, statusArea, meterArea;
+    juce::Rectangle<int> masterScale, displayArea, masterArea, sidebarArea, statusArea, meterArea;
 };
 } // namespace cl
