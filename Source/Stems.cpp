@@ -61,29 +61,35 @@ bool runChild (const juce::File& input, const juce::File& folder, const juce::Fi
     return true;
 }
 
-bool Job::download()
+bool fetch (const juce::String& url, juce::int64 size, const juce::String& hash, const juce::File& target,
+            std::atomic<int>& percent, juce::Thread& thread)
 {
-    downloading = true;
-    auto stream = juce::URL (modelUrl).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
-                                                              .withConnectionTimeoutMs (20000));
-    if (stream == nullptr || ! model.getParentDirectory().createDirectory()) return false;
-    juce::TemporaryFile temp (model);
+    auto stream = juce::URL (url).createInputStream (juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                                                         .withConnectionTimeoutMs (20000));
+    if (stream == nullptr || ! target.getParentDirectory().createDirectory()) return false;
+    juce::TemporaryFile temp (target);
     {
         auto out = temp.getFile().createOutputStream();
         if (out == nullptr) return false;
         juce::HeapBlock<char> block (1 << 16);
         juce::int64 got = 0;
-        while (! threadShouldExit() && got < modelSize)
+        while (! thread.threadShouldExit() && got < size)
         {
             const int n = stream->read (block, 1 << 16);
             if (n <= 0 || ! out->write (block, (size_t) n)) break;
             got += n;
-            percent = (int) (got * 100 / modelSize);
+            percent = (int) (got * 100 / size);
         }
     }
     // só aceita o arquivo exato que foi testado
-    return ! threadShouldExit() && juce::SHA256 (temp.getFile()).toHexString() == modelHash
-           && temp.overwriteTargetFileWithTemporary();
+    return ! thread.threadShouldExit() && temp.getFile().getSize() == size
+           && juce::SHA256 (temp.getFile()).toHexString() == hash && temp.overwriteTargetFileWithTemporary();
+}
+
+bool Job::download()
+{
+    downloading = true;
+    return fetch (modelUrl, modelSize, modelHash, model, percent, *this);
 }
 
 // O motor baixa e confere o próprio modelo; aqui só acompanhamos e renomeamos as faixas.

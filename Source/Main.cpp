@@ -2,6 +2,7 @@
 #include "MainComponent.h"
 #include "Panels.h"
 #include "Stems.h"
+#include "Beats.h"
 #include <iostream>
 
 namespace cl
@@ -56,6 +57,24 @@ public:
            #endif
             setApplicationReturnValue (stems::runChild (juce::File (args[at + 1]), juce::File (args[at + 2]),
                                                         juce::File (args[at + 3])) ? 0 : 1);
+            quit();
+            return;
+        }
+
+        if (const int at = args.indexOf ("--bpm"); at >= 0 && at + 1 < args.size())   // diagnóstico: BPM das faixas de uma pasta
+        {
+            juce::StringArray names, paths;
+            for (auto& f : juce::File (args[at + 1]).findChildFiles (juce::File::findFiles, false, "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.m4a"))
+                if (! f.getFileName().startsWith ("._")) { names.add (f.getFileNameWithoutExtension()); paths.add (f.getFullPathName()); }
+            beats::Job job (names, paths, beats::modelFolder (Host::dataFolder()), false);
+            const auto started = juce::Time::getMillisecondCounter();
+            job.startThread();
+            while (! job.finished) juce::Thread::sleep (50);
+            std::cout << (job.usedModel ? "Beat This!" : "detector simples") << ": " << job.result.size() << " batidas em "
+                      << (juce::Time::getMillisecondCounter() - started) / 1000.0 << " s" << std::endl;
+            for (double t = 0; ! job.result.empty() && t < job.result.back(); t += 20.0)
+                std::cout << (int) t << " s  " << beats::bpmAt (job.result, t + 10.0) << " BPM" << std::endl;
+            setApplicationReturnValue (job.result.empty() ? 1 : 0);
             quit();
             return;
         }

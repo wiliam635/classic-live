@@ -18,7 +18,7 @@ jobs:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
-      CL_VERSION: '1.5.3'
+      CL_VERSION: '1.6.0'
     steps:
       - uses: actions/checkout@v4
       - name: Configurar (macOS universal)
@@ -70,7 +70,7 @@ jobs:
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
           & $iscc installer\windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path "build/ClassicLive_artefacts/Release/Classic Live.exe" -DestinationPath "dist/Classic-Live-$env:CL_VERSION-Windows-Portatil.zip"
+          Compress-Archive -Path "build/ClassicLive_artefacts/Release/Classic Live.exe","build/ClassicLive_artefacts/Release/*.dll","build/ClassicLive_artefacts/Release/onnxruntime-LICENSE.txt" -DestinationPath "dist/Classic-Live-$env:CL_VERSION-Windows-Portatil.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: Classic-Live-${{ runner.os }}

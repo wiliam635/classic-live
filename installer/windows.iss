@@ -1,4 +1,4 @@
-﻿#define Version "1.5.3"
+﻿#define Version "1.6.0"
 [Setup]
 AppId={{7C1B8E52-3C47-4C0B-9B7E-C1A551C11FE1}
 AppName=Classic Live
@@ -16,6 +16,9 @@ SolidCompression=yes
 UninstallDisplayIcon={app}\Classic Live.exe
 [Files]
 Source: "..\build\ClassicLive_artefacts\Release\Classic Live.exe"; DestDir: "{app}"; Flags: ignoreversion
+; ONNX Runtime (BPM) e o runtime do Visual C++ que ele usa
+Source: "..\build\ClassicLive_artefacts\Release\*.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\ClassicLive_artefacts\Release\onnxruntime-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{group}\Classic Live"; Filename: "{app}\Classic Live.exe"
 Name: "{autodesktop}\Classic Live"; Filename: "{app}\Classic Live.exe"; Tasks: desktopicon

@@ -36,6 +36,10 @@ inline bool installed (const juce::File& dataFolder)
     return gpuEngine() != juce::File() ? model.getChildFile ("htdemucs_6s.safetensors").existsAsFile() : modelReady (model);
 }
 
+// Baixa um arquivo e só o aceita se tiver o tamanho e o SHA-256 esperados. `percent` vai de 0 a 100.
+bool fetch (const juce::String& url, juce::int64 size, const juce::String& hash, const juce::File& target,
+            std::atomic<int>& percent, juce::Thread& thread);
+
 // Processo filho: --separate <musica> <pasta de saida> <modelo>
 bool runChild (const juce::File& input, const juce::File& folder, const juce::File& model);
 

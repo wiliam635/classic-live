@@ -5,6 +5,8 @@
 #include <vector>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <atomic>
+#include "BeatThis.h"
+#include "Stems.h"
 
 namespace cl::beats
 {
@@ -254,71 +256,164 @@ inline std::vector<double> halved (const std::vector<double>& beats)
     return out;
 }
 
+// ---- Beat This! (modelo treinado, acha o pulso também sem bateria) ----
+inline const char* const modelBase = "https://huggingface.co/musetric/beat-this-onnx/resolve/25308706dda545c0d5950065bb0604ad71bcf1f5/";
+struct ModelFile { const char* name; juce::int64 size; const char* hash; };
+inline const ModelFile modelFiles[] {
+    { "beat_this.onnx", 190649026, "1337dc6c21257ed6b803418efc320df42b5d8eb296ef16648ef60457cd4b9e55" },
+    { "mel-filterbank.bin", 262656, "1ee975d96f44ccf2c3bfe37825c1c1f0b089f5703c7a12a84b1f0a3bce004533" } };
+
+inline juce::File modelFolder (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("beat-this"); }
+inline bool modelInstalled (const juce::File& folder)
+{
+    for (auto& f : modelFiles)
+        if (folder.getChildFile (f.name).getSize() != f.size) return false;
+    return true;
+}
+// A biblioteca do ONNX Runtime que vem no app. Falha em Macs antigos (precisa do macOS 13.4).
+inline bool runtimeAvailable()
+{
+   #if JUCE_MAC
+    const auto file = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
+                          .getChildFile ("Contents/Frameworks/libonnxruntime.1.23.2.dylib");
+   #else
+    const auto file = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("onnxruntime.dll");
+   #endif
+    return file.existsAsFile() && beatthis::loadRuntime (file.getFullPathName().toStdString());
+}
+
+// Mono em 22050 Hz para o modelo, com filtro contra rebatimento antes de reduzir a taxa.
+inline std::vector<float> toModelRate (std::vector<float> mono, double rate)
+{
+    if (std::abs (rate - beatthis::sampleRate) < 1.0 || mono.empty()) return mono;
+    if (rate > beatthis::sampleRate)
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            juce::IIRFilter filter;
+            filter.setCoefficients (juce::IIRCoefficients::makeLowPass (rate, 0.45 * beatthis::sampleRate));
+            filter.processSamples (mono.data(), (int) mono.size());
+        }
+    const double ratio = rate / beatthis::sampleRate;
+    std::vector<float> out ((size_t) ((double) mono.size() / ratio));
+    juce::LagrangeInterpolator interpolator;
+    interpolator.process (ratio, mono.data(), out.data(), (int) out.size(), (int) mono.size(), 0);
+    return out;
+}
+
 // Analisa as faixas de uma música fora da thread da interface.
-// Usa a faixa de click ou de bateria quando houver; senão, a soma de todas.
+// Com uma faixa de click, segue o click. Senão usa o Beat This! na mistura de todas as faixas
+// (baixando o modelo se permitido) e, se ele não estiver disponível, o detector antigo.
 class Job : public juce::Thread
 {
 public:
-    Job (juce::StringArray names, juce::StringArray paths) : juce::Thread ("batidas")
+    Job (juce::StringArray names, juce::StringArray paths, juce::File model = {}, bool mayDownload = false)
+        : juce::Thread ("batidas"), modelDir (std::move (model)), download (mayDownload)
     {
-        int lead = -1;
-        for (auto* wanted : { "click", "drum", "bateria" })
-            for (int i = 0; i < names.size() && lead < 0; ++i)
-                if (names[i].containsIgnoreCase (wanted)) lead = i;
-        if (lead < 0) files = paths;
-        else
+        for (int i = 0; i < names.size(); ++i)
         {
-            files.add (paths[lead]);
-            for (int i = 0; i < paths.size(); ++i)
-                if (i != lead && ! names[i].containsIgnoreCase ("click")) others.add (paths[i]);
+            if (names[i].containsIgnoreCase ("click")) { if (click.isEmpty()) click = paths[i]; }
+            else mix.add (paths[i]);
         }
+        for (auto* wanted : { "drum", "bateria" })
+            for (int i = 0; i < names.size() && lead.isEmpty(); ++i)
+                if (names[i].containsIgnoreCase (wanted) && ! names[i].containsIgnoreCase ("click")) lead = paths[i];
     }
-    ~Job() override { stopThread (10000); }
+    ~Job() override { cancel = true; stopThread (20000); }
 
-    std::atomic<bool> finished { false };
+    std::atomic<bool> finished { false }, downloading { false };
+    std::atomic<int> percent { 0 };
     std::vector<double> result;   // ler só depois de `finished`
+    bool usedModel = false;       // idem
 
     void run() override
     {
-        juce::AudioFormatManager formats;
-        formats.registerBasicFormats();
-        double rate = 0;
-        auto sum = [&] (const juce::StringArray& paths)
+        if (click.isEmpty() && modelDir != juce::File() && runtimeAvailable() && (modelInstalled (modelDir) || fetchModel()))
         {
-            std::vector<float> mono;
-            juce::AudioBuffer<float> block (2, 1 << 15);
-            for (auto& path : paths)
+            downloading = false;
+            double rate = 0;
+            auto mono = sum (mix, rate);
+            std::string error;
+            if (! threadShouldExit() && rate > 0)
             {
-                std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File (path)));
-                if (reader == nullptr) continue;
-                if (rate == 0) rate = reader->sampleRate;
-                if (std::abs (reader->sampleRate - rate) > 1.0) continue;
-                const auto length = std::min (reader->lengthInSamples, (juce::int64) (rate * 1200.0));
-                if ((juce::int64) mono.size() < length) mono.resize ((size_t) length, 0.0f);
-                for (juce::int64 at = 0; at < length && ! threadShouldExit(); at += block.getNumSamples())
-                {
-                    const int n = (int) std::min ((juce::int64) block.getNumSamples(), length - at);
-                    reader->read (&block, 0, n, at, true, true);
-                    for (int i = 0; i < n; ++i)
-                        mono[(size_t) (at + i)] += 0.5f * (block.getSample (0, i) + block.getSample (1, i));
-                }
+                juce::MemoryBlock model, bank;
+                modelDir.getChildFile (modelFiles[0].name).loadFileAsData (model);
+                modelDir.getChildFile (modelFiles[1].name).loadFileAsData (bank);
+                const std::vector<char> modelBytes ((const char*) model.getData(), (const char*) model.getData() + model.getSize());
+                model.reset();
+                const std::vector<float> filterbank ((const float*) bank.getData(), (const float*) bank.getData() + bank.getSize() / sizeof (float));
+                result = beatthis::detect (toModelRate (std::move (mono), rate), modelBytes, filterbank, cancel, error);
+                usedModel = result.size() >= 4;
+                if (! usedModel) { result.clear(); DBG ("Beat This!: " << error); }
             }
-            return mono;
-        };
-        auto lead = sum (files);
-        auto rest = sum (others);
-        if (! rest.empty())
-        {
-            const auto length = std::max (lead.size(), rest.size());
-            lead.resize (length, 0.0f);
-            rest.resize (length, 0.0f);
         }
-        if (! threadShouldExit() && rate > 0)
-            result = detect (lead.data(), (int) lead.size(), rate, rest.empty() ? nullptr : rest.data());
+        downloading = false;
+        if (! usedModel && ! threadShouldExit())
+        {
+            // detector antigo: segue o click ou a bateria, com as demais faixas como apoio
+            double rate = 0;
+            juce::StringArray rest;
+            for (auto& path : mix) if (click.isNotEmpty() || path != lead) rest.add (path);
+            const bool guided = click.isNotEmpty() || lead.isNotEmpty();
+            const auto leading = click.isNotEmpty() ? juce::StringArray (click) : lead.isNotEmpty() ? juce::StringArray (lead) : mix;
+            auto main = sum (leading, rate);
+            auto others = guided ? sum (rest, rate) : std::vector<float>();
+            if (! others.empty())
+            {
+                const auto length = std::max (main.size(), others.size());
+                main.resize (length, 0.0f);
+                others.resize (length, 0.0f);
+            }
+            if (! threadShouldExit() && rate > 0)
+                result = detect (main.data(), (int) main.size(), rate, others.empty() ? nullptr : others.data());
+        }
         finished = true;
     }
 
 private:
-    juce::StringArray files, others;
+    bool fetchModel()
+    {
+        if (! download) return false;
+        downloading = true;
+        for (auto& f : modelFiles)
+        {
+            const auto target = modelDir.getChildFile (f.name);
+            if (target.getSize() != f.size
+                && ! stems::fetch (juce::String (modelBase) + f.name, f.size, f.hash, target, percent, *this))
+                return false;
+        }
+        return true;
+    }
+
+    // Soma em mono (média L/R) das faixas, na taxa da primeira. Até 20 minutos.
+    std::vector<float> sum (const juce::StringArray& paths, double& rate)
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::vector<float> mono;
+        juce::AudioBuffer<float> block (2, 1 << 15);
+        for (auto& path : paths)
+        {
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (juce::File (path)));
+            if (reader == nullptr) continue;
+            if (rate == 0) rate = reader->sampleRate;
+            if (std::abs (reader->sampleRate - rate) > 1.0) continue;
+            const auto length = std::min (reader->lengthInSamples, (juce::int64) (rate * 1200.0));
+            if ((juce::int64) mono.size() < length) mono.resize ((size_t) length, 0.0f);
+            for (juce::int64 at = 0; at < length && ! threadShouldExit(); at += block.getNumSamples())
+            {
+                const int n = (int) std::min ((juce::int64) block.getNumSamples(), length - at);
+                reader->read (&block, 0, n, at, true, true);
+                for (int i = 0; i < n; ++i)
+                    mono[(size_t) (at + i)] += 0.5f * (block.getSample (0, i) + block.getSample (1, i));
+            }
+        }
+        return mono;
+    }
+
+    juce::String click, lead;
+    juce::StringArray mix;
+    const juce::File modelDir;
+    const bool download;
+    std::atomic<bool> cancel { false };
 };
 } // namespace cl::beats

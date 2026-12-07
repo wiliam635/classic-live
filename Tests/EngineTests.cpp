@@ -330,6 +330,35 @@ int main (int argc, char** argv)
                "trecho sem bateria segue o andamento da bateria");
     }
 
+    // Beat This!: a grade segura um pulso regular mesmo quando o modelo dobra ou falha por alguns segundos
+    {
+        std::vector<float> logits (50 * 60, -6.0f);
+        for (int f = 30; f < (int) logits.size(); f += 46)
+        {
+            if (f > 1000 && f < 1300) continue;                      // trecho em que o modelo não viu nada
+            logits[(size_t) f] = 3.0f;
+            if (f > 1800 && f < 2100) logits[(size_t) f + 23] = 1.0f;   // trecho em que dobrou
+        }
+        const auto grid = beatthis::grid (logits);
+        bool regular = grid.size() > 50;
+        for (size_t i = 1; i < grid.size(); ++i) regular = regular && std::abs (grid[i] - grid[i - 1] - 0.92) < 0.05;
+        check (regular, "grade do Beat This! fica regular");
+
+        int frames = 0;
+        std::vector<float> tone (22050 * 2), bank (513 * 128, 0.0f);
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.3f * (float) std::sin (i * 0.1);
+        for (int b = 0; b < 513; ++b) bank[(size_t) b * 128 + (size_t) (b / 5) % 128] = 1.0f;
+        const auto spect = beatthis::spectrogram (tone, bank, frames);
+        check (frames == 101 && spect.size() == (size_t) frames * 128, "espectrograma do Beat This! em 50 quadros por segundo");
+
+       #if JUCE_MAC
+        const auto runtime = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("libonnxruntime.1.23.2.dylib");
+       #else
+        const auto runtime = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getSiblingFile ("onnxruntime.dll");
+       #endif
+        check (beatthis::loadRuntime (runtime.getFullPathName().toStdString()), "ONNX Runtime carrega");
+    }
+
     // gravar e abrir
     strip.gainDb = -6.0f;
     strip.transpose = 5;

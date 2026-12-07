@@ -16,7 +16,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Canais do concerto**, sempre ativos em qualquer patch.
 - **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
 - **Separar uma música** (modo VS) em Drum, Bass, Guitar, Piano, Vox e Outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
-- **BPM automático** no modo VS: detecta as batidas da música, inclusive com andamento variável, e o metrônomo as acompanha (÷2 e ×2 corrigem a leitura).
+- **BPM automático** no modo VS: detecta as batidas da música, inclusive com andamento variável e nos trechos sem bateria, e o metrônomo as acompanha (÷2 e ×2 corrigem a leitura). Na primeira vez baixa um modelo de 190 MB.
 - **Metrônomo** endereçável a qualquer saída da interface.
 - Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
@@ -61,6 +61,10 @@ ctest --test-dir build -C Release --output-on-failure
 ## Separação de faixas
 
 Em Mac com Apple Silicon (macOS 14+) usa o chip gráfico, com o motor [demucs-mlx-swift](https://github.com/ssmall256/demucs-mlx-swift) (MIT, modelo de 160 MB). No Windows e em Mac Intel roda no processador, bem mais devagar. Nesses, usa [demucs.cpp](https://github.com/sevagh/demucs.cpp) (MIT), [Eigen](https://eigen.tuxfamily.org) (MPL2) e o modelo HTDemucs do projeto Demucs, baixado pelo usuário. O modelo foi treinado com o conjunto MUSDB18, liberado para uso educacional e de pesquisa.
+
+## BPM
+
+Usa o modelo [Beat This!](https://github.com/CPJKU/beat_this) (CPJKU, MIT), convertido para ONNX por [musetric/beat-this-onnx](https://huggingface.co/musetric/beat-this-onnx) (MIT), rodando no [ONNX Runtime](https://onnxruntime.ai) (Microsoft, MIT; requer macOS 13.4+ no Mac). Sem ele, ou com uma faixa de click, usa um detector próprio mais simples.
 
 ## Licença
 

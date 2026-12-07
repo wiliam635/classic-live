@@ -573,9 +573,42 @@ private:
         auto* song = engine.multitrack.song();
         if (song == nullptr) return;
         juce::StringArray names, paths;
-        for (auto& track : song->tracks) { names.add (track->name); paths.add (track->file); }
-        beatJob = std::make_unique<beats::Job> (names, paths);
-        beatJob->startThread (juce::Thread::Priority::low);
+        bool hasClick = false;
+        for (auto& track : song->tracks)
+        {
+            names.add (track->name);
+            paths.add (track->file);
+            hasClick = hasClick || track->name.containsIgnoreCase ("click");
+        }
+        const auto model = beats::modelFolder (Host::dataFolder());
+        auto start = [this, names, paths, model] (bool useModel, bool download)
+        {
+            beatJob = std::make_unique<beats::Job> (names, paths, useModel ? model : juce::File(), download);
+            beatWanted = useModel;
+            beatJob->startThread (juce::Thread::Priority::low);
+            repaint();
+        };
+        if (hasClick || ! beats::runtimeAvailable() || beats::modelInstalled (model)) { start (! hasClick, false); return; }
+        if (beatModelDeclined || beatAsking) { start (false, false); return; }
+
+        beatAsking = true;
+        juce::Component::SafePointer<VSView> safe (this);
+        const auto* asked = song;
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withTitle (U ("Baixar o modelo de BPM?"))
+                                          .withMessage (U ("Para achar o BPM com precisão, inclusive nos trechos sem bateria, o Classic Live usa o "
+                                                           "modelo Beat This!. Na primeira vez é preciso baixá-lo (190 MB) de huggingface.co. "
+                                                           "Depois funciona sem internet."))
+                                          .withButton ("Baixar")
+                                          .withButton (U ("Agora não"))
+                                          .withAssociatedComponent (this),
+                                      [safe, start, asked] (int result)
+        {
+            if (safe == nullptr) return;
+            safe->beatAsking = false;
+            safe->beatModelDeclined = result != 1;
+            if (safe->engine.multitrack.song() == asked && safe->beatJob == nullptr) start (result == 1, result == 1);
+        });
     }
 
     void changeBeats (int kind)   // 0 = metade, 1 = dobro, 2 = detectar de novo
@@ -591,10 +624,18 @@ private:
 
     void followBeatJob()
     {
-        if (beatJob == nullptr || ! beatJob->finished) return;
+        if (beatJob == nullptr) return;
+        if (! beatJob->finished)
+        {
+            if (beatJob->downloading)
+                message = U ("Baixando o modelo de BPM… ") + juce::String (beatJob->percent.load()) + "%";
+            return;
+        }
         const auto done = std::move (beatJob);
         engine.multitrack.setBeats (done->result);
+        if (message.startsWith (U ("Baixando o modelo de BPM"))) message.clear();
         if (done->result.empty()) message = U ("Não encontrei um pulso claro nesta música.");
+        else if (beatWanted && ! done->usedModel) message = U ("O modelo de BPM não funcionou aqui; usei o detector simples.");
         repaint();
         ruler.repaint();
     }
@@ -694,5 +735,6 @@ private:
     juce::TextButton halfButton, doubleButton, detectButton;
     std::unique_ptr<beats::Job> beatJob;
     const Song* beatSong = nullptr;
+    bool beatWanted = false, beatAsking = false, beatModelDeclined = false;
 };
 } // namespace cl
