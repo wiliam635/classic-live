@@ -311,8 +311,12 @@ private:
                     safe->output.setButtonText (route::name (r));
                 }).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (output));
             };
-            for (juce::Component* child : { (juce::Component*) &gain, (juce::Component*) &mute,
-                                            (juce::Component*) &solo, (juce::Component*) &output })
+            remove.setTooltip (U ("Excluir esta faixa da música"));
+            remove.setWantsKeyboardFocus (false);
+            remove.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.6f));
+            remove.onClick = [this] { owner.askRemoveTrack (info); };
+            for (juce::Component* child : { (juce::Component*) &gain, (juce::Component*) &mute, (juce::Component*) &solo,
+                                            (juce::Component*) &remove, (juce::Component*) &output })
                 addAndMakeVisible (child);
         }
 
@@ -371,8 +375,10 @@ private:
             panel.removeFromLeft (6);
             panel = panel.withSizeKeepingCentre (panel.getWidth(), 50);
             auto top = panel.removeFromTop (23);
-            mute.setBounds (top.removeFromLeft (top.getWidth() / 2).reduced (1, 0));
-            solo.setBounds (top.reduced (1, 0));
+            const int third = top.getWidth() / 3;
+            mute.setBounds (top.removeFromLeft (third).reduced (1, 0));
+            solo.setBounds (top.removeFromLeft (third).reduced (1, 0));
+            remove.setBounds (top.reduced (1, 0));
             panel.removeFromTop (4);
             output.setBounds (panel.removeFromTop (22));
         }
@@ -389,11 +395,45 @@ private:
         juce::AudioThumbnail thumbnail;
         Assignable<juce::Slider> gain;
         Assignable<juce::TextButton> mute { "M" }, solo { "S" };
-        juce::TextButton output;
+        juce::TextButton output, remove { U ("✕") };
         int cursor = 0;
     };
 
     void repaintLanes() { for (auto* lane : lanes) lane->repaint(); }
+
+    // Tira a faixa da música (o arquivo de áudio continua no disco).
+    void askRemoveTrack (TrackInfo& info)
+    {
+        juce::Component::SafePointer<VSView> safe (this);
+        auto* target = &info;
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withTitle (U ("Excluir a faixa ") + info.name + "?")
+                                          .withMessage (U ("Ela sai desta música; o arquivo de áudio não é apagado."))
+                                          .withButton ("Excluir")
+                                          .withButton ("Cancelar")
+                                          .withAssociatedComponent (this),
+                                      [safe, target] (int result) { if (safe != nullptr && result == 1) safe->removeTrack (target); });
+    }
+
+    void removeTrack (TrackInfo* target)
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        auto& tracks = song->tracks;
+        const auto it = std::find_if (tracks.begin(), tracks.end(), [target] (auto& t) { return t.get() == target; });
+        if (it == tracks.end()) return;
+        const double position = engine.multitrack.getPosition();
+        const bool wasPlaying = engine.multitrack.isPlaying();
+        const auto beatsKept = song->beats;
+        lanes.clear();
+        engine.multitrack.unload();   // o player guarda ponteiros para as faixas
+        tracks.erase (it);
+        const int index = songIndex (song);
+        select (index);
+        engine.multitrack.setBeats (beatsKept);
+        engine.multitrack.seek (position);
+        if (wasPlaying) engine.multitrack.play();
+    }
 
     // Redesenha só onde o cursor estava e onde passou a estar, e os medidores.
     void moveCursor()

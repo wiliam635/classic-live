@@ -6,7 +6,7 @@ namespace cl
 {
 namespace
 {
-constexpr int topHeight = 56, sidebarWidth = 250, displayHeight = 92, keyboardHeight = 76, masterWidth = 168;
+constexpr int topHeight = 56, sidebarWidth = 250, displayHeight = 92, masterWidth = 168;
 const char* const fileSuffix = ".classiclive";
 
 juce::String noteName (int note) { return juce::MidiMessage::getMidiNoteName (note, true, true, 3); }
@@ -87,9 +87,6 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     button (tapButton, "Tap", [this] { tap(); });
     button (panicButton, U ("PÂNICO"), [this] { engine.panic(); keyboardState.reset(); });
     panicButton.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.5f));
-    button (keyboardButton, "Teclado", [this] { keyboard.setVisible (keyboardButton.getToggleState()); resized(); });
-    keyboardButton.setClickingTogglesState (true);
-    keyboardButton.setToggleState (true, juce::dontSendNotification);
 
     button (addPatchButton, "+ Patch", [this] { addPatch(); });
     button (addSetButton, "+ Set", [this] { addSet(); });
@@ -131,11 +128,7 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     mixerView.setScrollBarsShown (false, true);
     addAndMakeVisible (mixerView);
 
-    keyboard.setLowestVisibleKey (36);
-    keyboard.setWantsKeyboardFocus (false);
-    keyboard.clearKeyMappings();
     keyboardState.addListener (this);
-    addAndMakeVisible (keyboard);
 
     lastController.fill (0);
     engine.onProgramChange = [this] (int program) { programChange (program); };
@@ -1582,7 +1575,6 @@ void MainComponent::resized()
     place (audioButton, 104);
     panicButton.setBounds (top.removeFromRight (84));
     top.removeFromRight (8);
-    keyboardButton.setBounds (top.removeFromRight (74));
     top.removeFromRight (8);
     clickButton.setBounds (top.removeFromRight (24));
     top.removeFromRight (2);
@@ -1605,8 +1597,6 @@ void MainComponent::resized()
     side.removeFromBottom (6);
     patchList.setBounds (side);
 
-    if (keyboard.isVisible())
-        keyboard.setBounds (area.removeFromBottom (keyboardHeight));
 
     area.reduce (10, 10);
     displayArea = area.removeFromTop (displayHeight);

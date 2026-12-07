@@ -123,7 +123,6 @@ private:
     juce::String loadingText;
 
     juce::TextButton fileButton, toolsButton, audioButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
-                     keyboardButton,
                      addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton;
     juce::Slider bpmSlider;
@@ -133,7 +132,6 @@ private:
     juce::Component mixer;
     juce::OwnedArray<StripView> strips;
     juce::MidiKeyboardState keyboardState;
-    juce::MidiKeyboardComponent keyboard { keyboardState, juce::MidiKeyboardComponent::horizontalKeyboard };
     std::unique_ptr<juce::Component> overlay;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<VSView> vsView;
