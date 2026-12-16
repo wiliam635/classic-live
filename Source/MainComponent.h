@@ -82,9 +82,21 @@ private:
     void loadXml (std::unique_ptr<juce::XmlElement>, juce::File);
     void confirmDiscard (std::function<void()>);
 
-    void fileMenu();
+    juce::PopupMenu fileItems();
     juce::PopupMenu midiItems (const juce::String& target);
-    void toolsMenu();
+    juce::PopupMenu toolsItems();
+    void mainMenu();
+    void keyMenu (bool play);
+    void beatsMenu();
+    void setMenu();
+    void plusMenu();
+    void updateTopControls();
+    void rebuildSnapshots();
+    void layoutSnapshots();
+    void captureSnapshot (const juce::String& name);
+    void recallSnapshot (int index);
+    void snapshotMenu (int index);
+    void drawKeyRanges (juce::Graphics&, juce::Rectangle<int>);
     void showPatchSettings();
     void showPanel (std::unique_ptr<juce::Component>, juce::Component& anchorComp);
     void closePanel();
@@ -122,9 +134,11 @@ private:
     bool loading = false, vsMode = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton fileButton, toolsButton, audioButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
-                     addPatchButton, addSetButton, upButton, downButton, addInstrumentButton, addAudioButton;
-    Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton;
+    juce::TextButton menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
+                     playInButton, hearInButton, beatsButton, setButton, prevButton, nextButton, plusButton,
+                     saveSnapshotButton, addInstrumentButton, addAudioButton;
+    Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
+    juce::OwnedArray<juce::TextButton> snapshotButtons;
     juce::Slider bpmSlider;
     Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;
@@ -139,6 +153,6 @@ private:
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
     std::unique_ptr<juce::DocumentWindow> tunerWindow;
 
-    juce::Rectangle<int> masterScale, displayArea, masterArea, sidebarArea, statusArea, meterArea;
+    juce::Rectangle<int> displayArea, sidebarArea, statusArea, meterArea, snapshotArea, rangesArea;
 };
 } // namespace cl

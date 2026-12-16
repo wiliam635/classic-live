@@ -71,27 +71,46 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
         addAndMakeVisible (b);
     };
 
-    button (fileButton, U ("Concerto ▾"), [this] { fileMenu(); });
+    button (menuButton, U ("☰"), [this] { mainMenu(); });
+    menuButton.setTooltip (U ("Concerto, ferramentas e áudio"));
     button (stageButton, "Palco", [this] { setVsMode (false); });
     button (vsButton, "VS", [this] { setVsMode (true); });
     stageButton.setToggleState (true, juce::dontSendNotification);
     button (clickButton, U ("▾"), [this] { clickMenu(); });
     clickButton.setTooltip (U ("Saída e volume do metrônomo"));
-    button (toolsButton, U ("Ferramentas ▾"), [this] { toolsMenu(); });
     button (settingsButton, "Ajustes do patch", [this] { showPatchSettings(); });
     button (playButton, U ("▶ Base"), [this] { togglePlayback(); });
     button (addAuxButton, "+ Auxiliar", [this] { addAux(); });
-    button (audioButton, U ("Áudio e MIDI"), [this] { showAudioSettings(); });
     button (metronomeButton, U ("Metrônomo"), [this] { engine.metronome = metronomeButton.getToggleState(); });
     metronomeButton.setClickingTogglesState (true);
     button (tapButton, "Tap", [this] { tap(); });
     button (panicButton, U ("PÂNICO"), [this] { engine.panic(); keyboardState.reset(); });
     panicButton.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.5f));
 
-    button (addPatchButton, "+ Patch", [this] { addPatch(); });
-    button (addSetButton, "+ Set", [this] { addSet(); });
-    button (upButton, U ("▲"), [this] { movePatch (-1); });
-    button (downButton, U ("▼"), [this] { movePatch (1); });
+    button (playInButton, U ("C ▾"), [this] { keyMenu (true); });
+    button (hearInButton, U ("C ▾"), [this] { keyMenu (false); });
+    playInButton.setTooltip (U ("Tom em que você toca"));
+    hearInButton.setTooltip (U ("Tom que o público ouve: o patch é transposto da diferença"));
+    button (beatsButton, "4/4", [this] { beatsMenu(); });
+    beatsButton.setTooltip (U ("Tempos por compasso"));
+    button (lockButton, "Travar patch", [this] { engine.patchLock = lockButton.getToggleState(); });
+    lockButton.setClickingTogglesState (true);
+    lockButton.setColour (juce::TextButton::buttonOnColourId, colours::amber.darker (0.35f));
+    lockButton.setTooltip (U ("Ignora trocas de patch (lista, Prev/Next e MIDI) até destravar"));
+    lockButton.target = "lock";
+    button (setButton, U ("Set ▾"), [this] { setMenu(); });
+    button (prevButton, "Prev", [this] { step (-1); });
+    button (nextButton, "Next", [this] { step (1); });
+    button (plusButton, "+", [this] { plusMenu(); });
+    plusButton.setTooltip (U ("Novo patch ou set, mover patch"));
+    button (saveSnapshotButton, U ("+ Snapshot"), [this]
+    {
+        auto* p = engine.activePatch();
+        if (p == nullptr) return;
+        ask (U ("Novo snapshot"), "Snapshot " + juce::String ((int) p->snapshots.size() + 1),
+             [this] (juce::String n) { captureSnapshot (n); });
+    });
+    saveSnapshotButton.setTooltip (U ("Guarda volume, pan, mute, solo e efeitos ligados de todos os canais deste patch"));
     button (addInstrumentButton, "+ Instrumento", [this] { if (auto* p = engine.activePatch()) addChannel (*p, false); });
     button (addAudioButton, U ("+ Entrada de áudio"), [this] { if (auto* p = engine.activePatch()) addChannel (*p, true); });
 
@@ -107,8 +126,8 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     };
     addAndMakeVisible (bpmSlider);
 
-    masterSlider.setSliderStyle (juce::Slider::LinearVertical);
-    masterSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
+    masterSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    masterSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
     setupFader (masterSlider, -60.0, 12.0, 0.0, " dB");
     masterSlider.setSkewFactorFromMidPoint (-12.0);
     masterSlider.onValueChange = [this] { engine.concert->masterDb = (float) masterSlider.getValue(); };
@@ -229,9 +248,53 @@ void MainComponent::setVsMode (bool on)
     stageButton.setToggleState (! on, juce::dontSendNotification);
     vsButton.setToggleState (on, juce::dontSendNotification);
     vsView->setVisible (on);
+    for (juce::Component* c : { (juce::Component*) &saveSnapshotButton })
+        c->setVisible (! on);
+    for (auto* b : snapshotButtons) b->setVisible (! on);
     if (on) { vsView->refresh(); vsView->toFront (false); }
     resized();
     grabKeyboardFocus();
+}
+
+// Concerto de exemplo, só para as capturas de tela: canais vazios, sem plug-ins.
+void MainComponent::newDemoConcert()
+{
+    auto concert = std::make_unique<Concert>();
+    concert->name = U ("Culto de domingo");
+    auto set = std::make_unique<Set>();
+    set->name = U ("Domingo de manhã");
+    for (const char* name : { "Glorious Day", "House of the Lord", "King of Kings", "Beautiful Day", "This Is Amazing Grace" })
+    {
+        auto patch = std::make_unique<Patch>();
+        patch->name = name;
+        set->patches.push_back (std::move (patch));
+    }
+    auto& patch = *set->patches[1];
+    patch.playIn = 0;
+    patch.hearIn = 2;
+    struct Channel { const char* name; int low, high; float db; };
+    const Channel channels[] { { "SK Grand | Hall", 36, 108, 0.0f }, { "Altar Call Pad", 48, 96, -3.0f },
+                               { "Regal String Pad", 48, 84, -6.0f }, { "Trance Lead", 72, 108, -4.0f },
+                               { "Synth Bass", 21, 55, -2.0f } };
+    for (auto& c : channels)
+    {
+        auto strip = std::make_unique<Strip>();
+        strip->name = c.name;
+        strip->keyLow = c.low;
+        strip->keyHigh = c.high;
+        strip->gainDb = c.db;
+        patch.strips.push_back (std::move (strip));
+    }
+    for (const char* name : { "Verse", "Chorus", "Verse 2", "Big Chorus", "Bridge" })
+    {
+        Snapshot snap;
+        snap.name = name;
+        for (auto& strip : patch.strips) snap.channels.push_back ({ strip->gainDb, 0.0f, false, false, {} });
+        patch.snapshots.push_back (std::move (snap));
+    }
+    patch.snapshot = 0;
+    concert->sets.push_back (std::move (set));
+    install (std::move (concert), 1, 142.0);
 }
 
 bool MainComponent::vsReady() const { return vsView->waveformsReady(); }
@@ -306,7 +369,7 @@ void MainComponent::tap()
 }
 
 //==============================================================================
-void MainComponent::toolsMenu()
+juce::PopupMenu MainComponent::toolsItems()
 {
     juce::PopupMenu menu;
     menu.addItem ("Buscar plug-ins", [this] { scanPlugins(); });
@@ -324,7 +387,7 @@ void MainComponent::toolsMenu()
     menu.addItem (engine.isRecording() ? U ("Parar gravação") : U ("Gravar a saída em WAV"), [this] { toggleRecording(); });
     menu.addSubMenu (U ("MIDI: afinador"), midiItems ("tuner"));
     menu.addSubMenu (U ("MIDI: gravar/parar"), midiItems ("record"));
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (toolsButton));
+    return menu;
 }
 
 void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
@@ -504,6 +567,12 @@ Set* MainComponent::setOf (Patch* patch) const
 void MainComponent::selectPatch (Patch* patch)
 {
     if (patch == nullptr || patch == engine.activePatch()) return;
+    if (engine.patchLock && engine.activePatch() != nullptr)
+    {
+        setStatus (U ("Patch travado: destrave para trocar."));
+        refresh();   // a lista volta a mostrar o patch ativo
+        return;
+    }
     engine.activate (patch);
     syncTrack (true);
     bpmSlider.setValue (engine.bpm, juce::dontSendNotification);
@@ -522,7 +591,9 @@ void MainComponent::step (int delta) { selectIndex (activeIndex() + delta); }
 void MainComponent::refresh()
 {
     rebuildRows();
+    rebuildSnapshots();
     rebuildMixer();
+    updateTopControls();
     repaint();
 }
 
@@ -839,7 +910,6 @@ void MainComponent::scanVst3 (const juce::File& target, bool instrument,
 {
     if (scanner != nullptr && scanner->isThreadRunning())
     {
-        toolsButton.setButtonText (U ("Ferramentas ▾"));
         scanner.reset();   // interrompe a busca geral; o que já foi achado está gravado
         setStatus (U ("Busca interrompida. Use Ferramentas › Buscar plug-ins para continuar."));
     }
@@ -1017,6 +1087,17 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
         menu.addSubMenu (U ("Entrada de áudio"), inputs);
     }
 
+    juce::PopupMenu tints;
+    tints.addItem (U ("Automática"), true, strip.colour == 0, [s] { s->colour = 0; });
+    for (int c = 0; c < numChannelColours; ++c)
+    {
+        const auto value = channelPalette[c];
+        juce::PopupMenu::Item item (U ("Cor ") + juce::String (c + 1));
+        item.setColour (juce::Colour (value)).setTicked (strip.colour == value).setAction ([s, value] { s->colour = value; });
+        tints.addItem (item);
+    }
+    menu.addSubMenu (U ("Cor do canal"), tints);
+
     if (strip.isAux)
     {
         menu.addItem ("Excluir auxiliar", [this, p, stripIndex]
@@ -1159,6 +1240,9 @@ void MainComponent::applyController (int cc, int value)
         const float db = juce::jmap (std::sqrt (juce::jlimit (0.0f, 1.0f, amount)), -60.0f, 6.0f);
         const int i = t.retainCharacters ("0123456789").getIntValue();
 
+        if (t.startsWith ("snap")) { if (rising) recallSnapshot (i); continue; }
+        if (t == "lock") { if (rising) { engine.patchLock = ! engine.patchLock; updateTopControls(); } continue; }
+
         if (t.startsWith ("vs"))   // faixas e transporte do modo VS
         {
             if (t == "vsstop") { if (rising) { engine.multitrack.stop(); engine.multitrack.seek (0); } continue; }
@@ -1229,7 +1313,7 @@ void MainComponent::programChange (int program)
 }
 
 //==============================================================================
-void MainComponent::fileMenu()
+juce::PopupMenu MainComponent::fileItems()
 {
     juce::PopupMenu menu;
     menu.addItem ("Novo concerto", [this] { confirmDiscard ([this] { newConcert(); }); });
@@ -1237,7 +1321,266 @@ void MainComponent::fileMenu()
     menu.addSeparator();
     menu.addItem ("Salvar", [this] { save (false); });
     menu.addItem (U ("Salvar como…"), [this] { save (true); });
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (fileButton));
+    return menu;
+}
+
+void MainComponent::mainMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSubMenu ("Concerto", fileItems());
+    menu.addSubMenu ("Ferramentas", toolsItems());
+    menu.addSeparator();
+    menu.addItem (U ("Áudio e MIDI…"), [this] { showAudioSettings(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton));
+}
+
+static const char* const noteNames[] { "C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B" };
+
+void MainComponent::keyMenu (bool play)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    juce::PopupMenu menu;
+    auto& target = play ? patch->playIn : patch->hearIn;
+    menu.addSectionHeader (play ? U ("Tom em que você toca") : U ("Tom que o público ouve"));
+    for (int n = 0; n < 12; ++n)
+        menu.addItem (U (noteNames[n]), true, target == n, [this, &target, n] { target = n; updateTopControls(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (play ? playInButton : hearInButton));
+}
+
+void MainComponent::beatsMenu()
+{
+    juce::PopupMenu menu;
+    for (int n = 2; n <= 12; ++n)
+        menu.addItem (juce::String (n) + "/4", true, engine.beatsPerBar == n, [this, n]
+        {
+            engine.beatsPerBar = n;
+            if (auto* p = engine.activePatch()) p->beats = n;
+            updateTopControls();
+        });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (beatsButton));
+}
+
+void MainComponent::setMenu()
+{
+    juce::PopupMenu menu;
+    auto* current = setOf (engine.activePatch());
+    for (auto& set : engine.concert->sets)
+    {
+        Set* raw = set.get();
+        menu.addItem (raw->name, ! raw->patches.empty(), raw == current, [this, raw] { selectPatch (raw->patches.front().get()); });
+    }
+    menu.addSeparator();
+    menu.addItem (U ("Novo set"), [this] { addSet(); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (setButton));
+}
+
+void MainComponent::plusMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem ("Novo patch", [this] { addPatch(); });
+    menu.addItem ("Novo set", [this] { addSet(); });
+    menu.addSeparator();
+    menu.addItem (U ("Mover patch para cima"), [this] { movePatch (-1); });
+    menu.addItem (U ("Mover patch para baixo"), [this] { movePatch (1); });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (plusButton));
+}
+
+// Textos dos controles que dependem do patch ativo.
+void MainComponent::updateTopControls()
+{
+    auto* patch = engine.activePatch();
+    const auto play = U (noteNames[patch != nullptr ? patch->playIn.load() : 0]) + U (" ▾");
+    const auto hear = U (noteNames[patch != nullptr ? patch->hearIn.load() : 0]) + U (" ▾");
+    if (playInButton.getButtonText() != play) playInButton.setButtonText (play);
+    if (hearInButton.getButtonText() != hear) hearInButton.setButtonText (hear);
+    const auto bars = juce::String (engine.beatsPerBar.load()) + "/4";
+    if (beatsButton.getButtonText() != bars) beatsButton.setButtonText (bars);
+    const auto* set = setOf (patch);
+    const auto name = (set != nullptr ? set->name : juce::String ("Set")) + U (" ▾");
+    if (setButton.getButtonText() != name) setButton.setButtonText (name);
+    if (lockButton.getToggleState() != engine.patchLock.load()) lockButton.setToggleState (engine.patchLock, juce::dontSendNotification);
+}
+
+//==============================================================================
+// Snapshots: estados guardados dos canais do patch (Verse, Chorus, Bridge…).
+void MainComponent::captureSnapshot (const juce::String& name)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    Snapshot snap;
+    snap.name = name.isEmpty() ? juce::String ("Snapshot") : name;
+    for (auto& strip : patch->strips)
+    {
+        Snapshot::Channel c;
+        c.gainDb = strip->gainDb;
+        c.pan = strip->pan;
+        c.mute = strip->mute;
+        c.solo = strip->solo;
+        for (auto& slot : strip->slots) c.bypass.push_back (slot->bypass.load());
+        snap.channels.push_back (std::move (c));
+    }
+    patch->snapshots.push_back (std::move (snap));
+    patch->snapshot = (int) patch->snapshots.size() - 1;
+    rebuildSnapshots();
+}
+
+void MainComponent::recallSnapshot (int index)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr || ! juce::isPositiveAndBelow (index, (int) patch->snapshots.size())) return;
+    const auto& snap = patch->snapshots[(size_t) index];
+    for (size_t i = 0; i < patch->strips.size() && i < snap.channels.size(); ++i)
+    {
+        auto& strip = *patch->strips[i];
+        const auto& c = snap.channels[i];
+        strip.gainDb = c.gainDb;
+        strip.pan = c.pan;
+        strip.mute = c.mute;
+        strip.solo = c.solo;
+        for (size_t k = 0; k < strip.slots.size() && k < c.bypass.size(); ++k)
+            strip.slots[k]->bypass = c.bypass[k];
+    }
+    patch->snapshot = index;
+    for (int i = 0; i < snapshotButtons.size(); ++i)
+        snapshotButtons[i]->setToggleState (i == index, juce::dontSendNotification);
+    rebuildMixer();
+}
+
+namespace
+{
+struct SnapshotButton : juce::TextButton
+{
+    std::function<void()> onContext;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        context = e.mods.isPopupMenu();
+        if (context) { if (onContext) onContext(); }
+        else juce::TextButton::mouseDown (e);
+    }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! context) juce::TextButton::mouseUp (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! context) juce::TextButton::mouseDrag (e); }
+    bool context = false;
+};
+} // namespace
+
+void MainComponent::snapshotMenu (int index)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr || ! juce::isPositiveAndBelow (index, (int) patch->snapshots.size())) return;
+    juce::PopupMenu menu;
+    menu.addItem ("Atualizar com o estado atual", [this, patch, index]
+    {
+        const auto name = patch->snapshots[(size_t) index].name;
+        patch->snapshots.erase (patch->snapshots.begin() + index);
+        captureSnapshot (name);
+        auto moved = std::move (patch->snapshots.back());
+        patch->snapshots.pop_back();
+        patch->snapshots.insert (patch->snapshots.begin() + index, std::move (moved));
+        patch->snapshot = index;
+        rebuildSnapshots();
+    });
+    menu.addItem ("Renomear", [this, patch, index]
+    {
+        ask ("Renomear snapshot", patch->snapshots[(size_t) index].name, [this, patch, index] (juce::String n)
+        {
+            if (index < (int) patch->snapshots.size()) patch->snapshots[(size_t) index].name = n;
+            rebuildSnapshots();
+        });
+    });
+    menu.addItem ("Excluir", [this, patch, index]
+    {
+        patch->snapshots.erase (patch->snapshots.begin() + index);
+        patch->snapshot = -1;
+        rebuildSnapshots();
+    });
+    menu.addSeparator();
+    menu.addSubMenu (U ("MIDI: chamar este snapshot"), midiItems ("snap" + juce::String (index)));
+    menu.showMenuAsync (juce::PopupMenu::Options());
+}
+
+void MainComponent::rebuildSnapshots()
+{
+    snapshotButtons.clear();
+    if (auto* patch = engine.activePatch())
+        for (int i = 0; i < (int) patch->snapshots.size(); ++i)
+        {
+            auto* b = new SnapshotButton();
+            b->setButtonText (patch->snapshots[(size_t) i].name);
+            b->setClickingTogglesState (false);
+            b->setWantsKeyboardFocus (false);
+            b->setToggleState (i == patch->snapshot, juce::dontSendNotification);
+            b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+            b->onClick = [this, i] { recallSnapshot (i); };
+            b->onContext = [this, i] { snapshotMenu (i); };
+            snapshotButtons.add (b);
+            addAndMakeVisible (b);
+            b->setVisible (! vsMode);
+        }
+    saveSnapshotButton.setEnabled (engine.activePatch() != nullptr);
+    layoutSnapshots();
+}
+
+void MainComponent::layoutSnapshots()
+{
+    auto row = snapshotArea.reduced (0, 3);
+    row.removeFromLeft (92);
+    const int count = snapshotButtons.size();
+    const int saveWidth = 96;
+    const int each = count == 0 ? 0 : juce::jlimit (56, 140, (row.getWidth() - saveWidth - 6) / count - 6);
+    for (auto* b : snapshotButtons)
+    {
+        b->setBounds (row.removeFromLeft (each));
+        row.removeFromLeft (6);
+    }
+    saveSnapshotButton.setBounds (row.removeFromLeft (saveWidth));
+}
+
+// Teclado só para olhar: uma barra por canal de instrumento mostra a faixa de teclas que ele toca.
+void MainComponent::drawKeyRanges (juce::Graphics& g, juce::Rectangle<int> area)
+{
+    constexpr int lowest = 21, highest = 108;   // 88 teclas
+    const float whiteWidth = (float) area.getWidth() / 52.0f;
+    auto keys = area.removeFromBottom (20).toFloat();
+    auto isBlack = [] (int note) { const int n = note % 12; return n == 1 || n == 3 || n == 6 || n == 8 || n == 10; };
+    auto xOf = [&] (int note)   // posição da borda esquerda da nota, em teclas brancas
+    {
+        int whites = 0;
+        for (int n = lowest; n < note; ++n) whites += isBlack (n) ? 0 : 1;
+        return (float) area.getX() + (float) whites * whiteWidth;
+    };
+
+    g.setColour (juce::Colour (0xffd9dbde));
+    g.fillRoundedRectangle (keys, 2.0f);
+    g.setColour (colours::line);
+    for (int n = lowest; n <= highest; ++n)
+        if (! isBlack (n)) g.drawVerticalLine ((int) xOf (n), keys.getY(), keys.getBottom());
+    for (int n = lowest; n <= highest; ++n)
+        if (isBlack (n))
+        {
+            g.setColour (juce::Colour (0xff25272b));
+            g.fillRect (xOf (n) - whiteWidth * 0.3f, keys.getY(), whiteWidth * 0.6f, keys.getHeight() * 0.6f);
+        }
+
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    std::vector<std::pair<const Strip*, int>> shown;
+    for (int i = 0; i < (int) patch->strips.size(); ++i)
+        if (! patch->strips[(size_t) i]->isAudio && ! patch->strips[(size_t) i]->isAux) shown.push_back ({ patch->strips[(size_t) i].get(), i });
+    if (shown.empty()) return;
+    const float rowHeight = juce::jmin (8.0f, (float) (area.getHeight() - 3) / (float) shown.size());
+    float y = (float) area.getBottom() - 3.0f - rowHeight;
+    for (auto& [strip, index] : shown)
+    {
+        const int low = juce::jlimit (lowest, highest, strip->keyLow.load()), high = juce::jlimit (lowest, highest, strip->keyHigh.load());
+        if (low <= high)
+        {
+            const float x0 = xOf (low), x1 = xOf (high) + whiteWidth * (isBlack (high) ? 0.6f : 1.0f);
+            g.setColour (channelColour (strip->colour, index).withAlpha (strip->mute ? 0.3f : 1.0f));
+            g.fillRoundedRectangle (x0, y, juce::jmax (3.0f, x1 - x0), rowHeight - 1.5f, 2.0f);
+        }
+        y -= rowHeight;
+    }
 }
 
 void MainComponent::newConcert()
@@ -1378,7 +1721,6 @@ void MainComponent::scanPlugins()
         juce::MessageManager::callAsync ([safe, name]
         {
             if (safe == nullptr) return;
-            safe->toolsButton.setButtonText ("Buscando " + name.upToFirstOccurrenceOf (" ", false, false));
             safe->setStatus ("Verificando " + name);
         });
     };
@@ -1391,7 +1733,6 @@ void MainComponent::scanPlugins()
                              + (failed.isEmpty() ? juce::String()
                                                  : U (" · não responderam: ") + failed.joinIntoString (", ")));
             juce::ignoreUnused (count);
-            safe->toolsButton.setButtonText (U ("Ferramentas ▾"));
             if (safe->settings != nullptr) safe->settings->setValue ("scanComplete", true);
         });
     };
@@ -1476,6 +1817,7 @@ void MainComponent::timerCallback()
     if (engine.isRecording() && status.isEmpty()) setStatus ("Gravando");
 
     for (auto* strip : strips) strip->tick();
+    updateTopControls();
     repaint (meterArea);
     repaint (statusArea);
 }
@@ -1524,14 +1866,26 @@ void MainComponent::paint (juce::Graphics& g)
     g.drawText (patch != nullptr ? U ("") + juce::String (activeIndex() + 1) + "   " + patch->name : juce::String(),
                 header, juce::Justification::centredLeft);
 
-    // saída geral
-    g.setColour (colours::panel);
-    g.fillRoundedRectangle (masterArea.toFloat(), 7.0f);
+    // barra superior: legendas e medidor do geral
     g.setColour (colours::dim);
-    g.setFont (font (11.0f, true));
-    g.drawText ("GERAL", masterArea.withHeight (22), juce::Justification::centred);
-    drawMeter (g, meterArea.toFloat(), engine.masterPeak, true);
-    drawFaderScale (g, masterSlider, masterScale);
+    g.setFont (font (9.5f, true));
+    g.drawText ("TOCAR EM", playInButton.getX() - 6, 5, playInButton.getWidth() + 12, 12, juce::Justification::centred);
+    g.drawText ("OUVIR EM", hearInButton.getX() - 6, 5, hearInButton.getWidth() + 12, 12, juce::Justification::centred);
+    g.drawText ("GERAL", masterSlider.getX(), 2, 60, 11, juce::Justification::left);
+    drawMeter (g, meterArea.toFloat(), engine.masterPeak, false);
+
+    if (! vsMode)
+    {
+        g.setColour (colours::dim);
+        g.setFont (font (10.5f, true));
+        g.drawText ("SNAPSHOTS", snapshotArea.getX(), snapshotArea.getY(), 88, snapshotArea.getHeight(), juce::Justification::centredLeft);
+        g.setColour (colours::panel);
+        g.fillRoundedRectangle (rangesArea.toFloat(), 7.0f);
+        g.setColour (colours::dim);
+        g.setFont (font (10.5f, true));
+        g.drawText ("TECLAS POR CANAL", rangesArea.getX() + 10, rangesArea.getY() + 4, 150, 12, juce::Justification::left);
+        drawKeyRanges (g, rangesArea.reduced (10, 6).withTrimmedTop (10));
+    }
 
     // barra de status
     g.setColour (colours::panel);
@@ -1569,47 +1923,43 @@ void MainComponent::resized()
         c.setBounds (top.removeFromLeft (width));
         top.removeFromLeft (gap);
     };
-    place (fileButton, 104, 14);
+    place (menuButton, 40, 10);
     place (stageButton, 62, 0);
-    place (vsButton, 48, 12);
-    place (toolsButton, 132);
-    place (audioButton, 104);
-    panicButton.setBounds (top.removeFromRight (84));
-    top.removeFromRight (8);
-    top.removeFromRight (8);
-    clickButton.setBounds (top.removeFromRight (24));
-    top.removeFromRight (2);
-    metronomeButton.setBounds (top.removeFromRight (90));
-    top.removeFromRight (6);
-    tapButton.setBounds (top.removeFromRight (46));
-    top.removeFromRight (6);
-    bpmSlider.setBounds (top.removeFromRight (juce::jmin (130, top.getWidth())));
+    place (vsButton, 48, 16);
+    const auto keyRow = [&top] { return top.withTrimmedTop (7).withTrimmedBottom (0); };
+    playInButton.setBounds (keyRow().removeFromLeft (50));
+    top.removeFromLeft (54);
+    hearInButton.setBounds (keyRow().removeFromLeft (50));
+    top.removeFromLeft (64);
+    place (bpmSlider, 134, 4);
+    place (beatsButton, 44, 4);
+    place (tapButton, 44, 4);
+    place (metronomeButton, 82, 2);
+    place (clickButton, 24, 0);
+
+    auto master = top.removeFromRight (176);
+    masterSlider.setBounds (master);
+    meterArea = juce::Rectangle<int> (master.getX() + 6, master.getBottom() + 3, master.getWidth() - 76, 4);
+    top.removeFromRight (10);
+    panicButton.setBounds (top.removeFromRight (72));
+    top.removeFromRight (12);
+    lockButton.setBounds (top.removeFromRight (92));
 
     statusArea = area.removeFromBottom (24);
     sidebarArea = area.removeFromLeft (sidebarWidth);
     auto side = sidebarArea.reduced (8);
-    auto buttons = side.removeFromBottom (28);
-    addPatchButton.setBounds (buttons.removeFromLeft (80));
-    buttons.removeFromLeft (4);
-    addSetButton.setBounds (buttons.removeFromLeft (64));
-    downButton.setBounds (buttons.removeFromRight (36));
-    buttons.removeFromRight (4);
-    upButton.setBounds (buttons.removeFromRight (36));
+    setButton.setBounds (side.removeFromTop (30));
+    side.removeFromTop (6);
+    auto buttons = side.removeFromBottom (30);
+    prevButton.setBounds (buttons.removeFromLeft (70));
+    nextButton.setBounds (buttons.removeFromRight (70));
+    plusButton.setBounds (buttons.withSizeKeepingCentre (36, 30));
     side.removeFromBottom (6);
     patchList.setBounds (side);
-
 
     area.reduce (10, 10);
     displayArea = area.removeFromTop (displayHeight);
     area.removeFromTop (8);
-
-    masterArea = area.removeFromRight (masterWidth);
-    area.removeFromRight (8);
-    auto m = masterArea.reduced (8);
-    m.removeFromTop (18);
-    meterArea = m.removeFromRight (14).withTrimmedBottom (20);
-    masterScale = m.removeFromRight (24);
-    masterSlider.setBounds (m.withSizeKeepingCentre (juce::jmin (m.getWidth(), 90), m.getHeight()));
 
     settingsButton.setBounds (displayArea.getRight() - 146, displayArea.getY() + 10, 134, 26);
     playButton.setBounds (displayArea.getRight() - 252, displayArea.getY() + 10, 100, 26);
@@ -1621,7 +1971,12 @@ void MainComponent::resized()
     addRow.removeFromLeft (6);
     addAuxButton.setBounds (addRow.removeFromLeft (110));
     area.removeFromBottom (6);
+    rangesArea = area.removeFromBottom (92);
+    area.removeFromBottom (4);
+    snapshotArea = area.removeFromBottom (36);
+    area.removeFromBottom (4);
     mixerView.setBounds (area);
+    layoutSnapshots();
 
     if (vsView != nullptr)
         vsView->setBounds (getLocalBounds().withTrimmedTop (topHeight + 1).withTrimmedBottom (24));

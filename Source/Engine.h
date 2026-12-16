@@ -39,11 +39,21 @@ struct Strip
     std::array<std::atomic<float>, numAux> auxSend {};
     std::atomic<bool> useMod { true }, useBend { true };
     std::atomic<int> velCurve { 0 };       // 0 normal, 1 leve, 2 pesada, 3 fixa
+    std::atomic<juce::uint32> colour { 0 };   // 0 = cor automática pela posição do canal
 
     // somente thread de áudio
     std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
     int heldCount = 0;
     juce::MidiBuffer midi, slotMidi;
+};
+
+// Estado dos canais de um patch (volume, pan, mute, solo e efeitos ligados), guardado por nome:
+// Verse, Chorus, Bridge… A ordem dos canais e dos slots é a do patch.
+struct Snapshot
+{
+    struct Channel { float gainDb = 0.0f, pan = 0.0f; bool mute = false, solo = false; std::vector<bool> bypass; };
+    juce::String name;
+    std::vector<Channel> channels;
 };
 
 struct Patch
@@ -53,6 +63,15 @@ struct Patch
     std::vector<std::unique_ptr<Strip>> strips;
     int program = -1, bank = -1;          // -1 = pela ordem da lista / qualquer banco
     std::atomic<int> transpose { 0 };
+    // Tom em que se toca e tom que se ouve (0 = Dó … 11 = Si); a diferença transpõe o patch.
+    std::atomic<int> playIn { 0 }, hearIn { 0 };
+    std::vector<Snapshot> snapshots;
+    int snapshot = -1;                    // último chamado, só para destacar na tela
+    int keyShift() const
+    {
+        const int d = ((hearIn.load() - playIn.load()) % 12 + 12) % 12;
+        return d > 6 ? d - 12 : d;
+    }
     int beats = 0;                        // tempos por compasso; 0 = mantém
     juce::uint32 colour = 0;
     juce::String notes, track;            // base de playback (caminho do arquivo)
@@ -131,6 +150,7 @@ public:
     MultitrackPlayer multitrack;
     std::atomic<bool> learning { false };      // aprendendo um CC: todo controlador vai para a interface
     std::atomic<float> masterPeak { 0.0f };
+    std::atomic<bool> patchLock { false };     // trava as trocas de patch (lista, Prev/Next, MIDI)
     std::atomic<int> midiActivity { 0 };
 
     Patch* activePatch() const { return active.load(); }

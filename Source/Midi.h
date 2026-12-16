@@ -20,6 +20,8 @@ inline juce::String targetName (const juce::String& t)
     if (t == "metronome") return u ("Metrônomo");
     if (t == "tuner")     return "Afinador";
     if (t == "panic")     return u ("Pânico");
+    if (t == "lock")      return "Travar patch";
+    if (t.startsWith ("snap")) return "Snapshot " + number;
     if (t.startsWith ("aux")) return "Volume do auxiliar " + number;
 
     const auto where = t.startsWith ("vs") ? juce::String (" da faixa ") : t.startsWith ("g") ? juce::String (" do canal do concerto ")

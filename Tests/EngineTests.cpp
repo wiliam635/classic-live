@@ -366,6 +366,15 @@ int main (int argc, char** argv)
     engine.concert->mappings.push_back ({ 20, "next", 0.0f, 1.0f });
     a->program = 7;
     a->notes = "Introducao";
+    a->playIn = 9;
+    a->hearIn = 2;
+    strip.colour = 0xff3f74f5;
+    {
+        Snapshot snap;
+        snap.name = "Chorus";
+        snap.channels.push_back ({ -3.5f, 0.25f, true, false, { true, false } });
+        a->snapshots.push_back (std::move (snap));
+    }
     strip.output = route::mono (1);
     strip.auxSend[0] = 0.5f;
     Strip* missing = a->strips[0].get();
@@ -400,6 +409,18 @@ int main (int argc, char** argv)
         check (all.size() == 2 && all[0]->name == "A", "patches preservados");
         auto& s = *all[0]->strips[0];
         check (s.gainDb == -6.0f && s.transpose == 5, "ajustes do canal preservados");
+        check (all[0]->playIn == 9 && all[0]->hearIn == 2 && all[0]->keyShift() == 5, "tom Play In / Hear In preservado");
+        check (s.colour == 0xff3f74f5, "cor do canal preservada");
+        check (all[0]->snapshots.size() == 1 && all[0]->snapshots[0].name == "Chorus"
+                   && all[0]->snapshots[0].channels[0].gainDb == -3.5f && all[0]->snapshots[0].channels[0].mute
+                   && all[0]->snapshots[0].channels[0].bypass == std::vector<bool> { true, false }, "snapshots preservados");
+        {
+            Patch shift;
+            shift.playIn = 0; shift.hearIn = 7;
+            const int down = shift.keyShift();
+            shift.hearIn = 6;
+            check (down == -5 && shift.keyShift() == 6, "diferença de tom escolhe o menor caminho");
+        }
         check (loaded->songs.size() == 1 && loaded->songs[0]->tracks.size() == 2
                    && loaded->songs[0]->tracks[1]->output == route::mono (2), "musicas do VS preservadas");
         check (loaded->mappings.size() == 1 && loaded->mappings[0].cc == 20, "mapeamento MIDI preservado");

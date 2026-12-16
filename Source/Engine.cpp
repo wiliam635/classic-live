@@ -645,7 +645,7 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
     for (auto& stripPtr : patch.strips)
     {
         auto& strip = *stripPtr;
-        routeMidi (strip, mode, mode == Mode::global ? 0 : patch.transpose.load(), midi, strip.midi);
+        routeMidi (strip, mode, mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift(), midi, strip.midi);
         if (patch.cutting)
         {
             releaseAll (strip, strip.midi);

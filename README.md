@@ -10,7 +10,11 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 
 - **Concerto → sets → patches**, com troca instantânea: todos os plug-ins ficam carregados e o patch anterior termina de soar (notas, sustain e caudas).
 - **Plug-ins VST3** (Mac e Windows) e **Audio Unit** (Mac). A busca roda em um processo separado.
-- **Mixer** por patch: instrumento + efeitos, volume, pan, saída de áudio, mute, solo.
+- **Mixer** por patch: instrumento + efeitos, volume, pan, saída de áudio, mute, solo. Cada canal tem uma cor (botão do nome do canal › Cor do canal).
+- **Snapshots** por patch (Verse, Chorus, Bridge…): guardam volume, pan, mute, solo e efeitos ligados de todos os canais e voltam com um clique. Botão direito no snapshot: atualizar, renomear, excluir ou atribuir um MIDI CC.
+- **Tocar em / Ouvir em**: o patch é transposto da diferença entre os dois tons, sem mexer nos canais.
+- **Travar patch**: ignora trocas de patch (lista, Prev/Next, MIDI) até destravar.
+- **Teclas por canal**: faixa de teclas de cada canal de instrumento, sobre um teclado só para olhar.
 - **Split e layer**: faixa de teclado, faixa de intensidade, transposição, canal MIDI e sustain por canal.
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.

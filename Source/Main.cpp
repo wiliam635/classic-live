@@ -119,6 +119,7 @@ public:
             const auto target = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
             MainComponent view (false);
             view.setSize (1280, 800);
+            if (args.contains ("--demo")) view.newDemoConcert();
             if (args.contains ("--vs"))
             {
                 view.showVsDemo();

@@ -196,6 +196,7 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
     e->setAttribute ("curve", s.velCurve.load());
     e->setAttribute ("mod", s.useMod.load());
     e->setAttribute ("bend", s.useBend.load());
+    e->setAttribute ("colour", juce::String::toHexString ((int) s.colour.load()));
 
     for (auto& slot : s.slots)
     {
@@ -226,6 +227,24 @@ std::unique_ptr<juce::XmlElement> patchToXml (const Patch& p)
     e->setAttribute ("trackDb", (double) p.trackDb.load());
     e->setAttribute ("trackLoop", p.trackLoop);
     e->setAttribute ("trackAuto", p.trackAuto);
+    e->setAttribute ("playIn", p.playIn.load());
+    e->setAttribute ("hearIn", p.hearIn.load());
+    for (auto& snap : p.snapshots)
+    {
+        auto* x = e->createNewChildElement ("snapshot");
+        x->setAttribute ("name", snap.name);
+        for (auto& c : snap.channels)
+        {
+            auto* y = x->createNewChildElement ("ch");
+            y->setAttribute ("gain", (double) c.gainDb);
+            y->setAttribute ("pan", (double) c.pan);
+            y->setAttribute ("mute", c.mute);
+            y->setAttribute ("solo", c.solo);
+            juce::String bits;
+            for (bool b : c.bypass) bits << (b ? '1' : '0');
+            y->setAttribute ("bypass", bits);
+        }
+    }
     for (auto& s : p.strips)
         e->addChildElement (stripToXml (*s).release());
     return e;
@@ -320,6 +339,24 @@ struct Loader : std::enable_shared_from_this<Loader>
         patch->trackDb = (float) e.getDoubleAttribute ("trackDb");
         patch->trackLoop = e.getBoolAttribute ("trackLoop");
         patch->trackAuto = e.getBoolAttribute ("trackAuto");
+        patch->playIn = juce::jlimit (0, 11, e.getIntAttribute ("playIn"));
+        patch->hearIn = juce::jlimit (0, 11, e.getIntAttribute ("hearIn"));
+        for (auto* x : e.getChildWithTagNameIterator ("snapshot"))
+        {
+            Snapshot snap;
+            snap.name = x->getStringAttribute ("name", "Snapshot");
+            for (auto* y : x->getChildWithTagNameIterator ("ch"))
+            {
+                Snapshot::Channel c;
+                c.gainDb = (float) y->getDoubleAttribute ("gain");
+                c.pan = (float) y->getDoubleAttribute ("pan");
+                c.mute = y->getBoolAttribute ("mute");
+                c.solo = y->getBoolAttribute ("solo");
+                for (auto ch : y->getStringAttribute ("bypass")) c.bypass.push_back (ch == '1');
+                snap.channels.push_back (std::move (c));
+            }
+            patch->snapshots.push_back (std::move (snap));
+        }
         for (auto* x : e.getChildWithTagNameIterator ("strip"))
         {
             auto s = std::make_unique<Strip>();
@@ -345,6 +382,7 @@ struct Loader : std::enable_shared_from_this<Loader>
             s->velCurve = x->getIntAttribute ("curve");
             s->useMod = x->getBoolAttribute ("mod", true);
             s->useBend = x->getBoolAttribute ("bend", true);
+            s->colour = (juce::uint32) x->getStringAttribute ("colour").getHexValue32();
             for (auto* slot : x->getChildWithTagNameIterator ("slot"))
             {
                 Pending p { s.get(), {}, {}, slot->getBoolAttribute ("bypass") };

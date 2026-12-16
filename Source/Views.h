@@ -32,6 +32,7 @@ public:
     StripView (MainComponent& o, Patch& p, int i, bool isGlobal)
         : owner (o), patch (p), index (i), strip (*p.strips[(size_t) i]), global (isGlobal)
     {
+        applyColour();
         name.setButtonText (strip.name);
         name.setTooltip (U ("Opções do canal: teclado, transposição, entrada…"));
         name.onClick = [this] { owner.showStripMenu (patch, index, name); };
@@ -118,8 +119,17 @@ public:
             addAndMakeVisible (c);
     }
 
+    juce::Colour colour() const { return channelColour (strip.colour, index + (global ? 5 : 0)); }
+
+    void applyColour()
+    {
+        gain.getProperties().set ("colour", (int) colour().getARGB());
+        repaint();
+    }
+
     void tick()
     {
+        if ((int) gain.getProperties()["colour"] != (int) colour().getARGB()) applyColour();
         gain.setValue (strip.gainDb, juce::dontSendNotification);
         repaint (meter);
     }
@@ -129,8 +139,13 @@ public:
         auto area = getLocalBounds().toFloat().reduced (2.0f);
         g.setColour (colours::panel);
         g.fillRoundedRectangle (area, 7.0f);
-        g.setColour (strip.isAux ? juce::Colour (0xff9b6dd6) : global ? colours::amber : strip.isAudio ? colours::accent : colours::green);
-        g.fillRoundedRectangle (area.removeFromTop (4.0f), 2.0f);
+        const auto tint = colour();
+        g.setColour (tint);
+        g.fillRoundedRectangle (area.removeFromTop (5.0f), 2.0f);
+        // brilho da cor do canal atrás do fader
+        const auto glow = gain.getBounds().toFloat().expanded (4.0f, 0.0f);
+        g.setGradientFill ({ tint.withAlpha (0.0f), glow.getX(), glow.getY(), tint.withAlpha (0.28f), glow.getX(), glow.getBottom(), false });
+        g.fillRoundedRectangle (glow, 6.0f);
         g.setColour (colours::dim);
         g.setFont (font (10.0f));
         g.drawText ("PAN", pan.getX(), pan.getBottom() - 2, pan.getWidth(), 12, juce::Justification::centred);

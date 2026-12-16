@@ -12,6 +12,14 @@ namespace colours
                        amber { 0xffffb23e }, red { 0xffff5a52 }, display { 0xff0b0d10 };
 }
 
+// Cores dos canais, na ordem em que são usadas quando o canal não tem cor escolhida.
+inline const juce::uint32 channelPalette[] { 0xfff29a2e, 0xff2fcf6c, 0xff3f74f5, 0xffb26bf5, 0xfff55fc2, 0xff27c4d8, 0xffe8d44d, 0xffef5f55 };
+constexpr int numChannelColours = 8;
+inline juce::Colour channelColour (juce::uint32 chosen, int index)
+{
+    return juce::Colour (chosen != 0 ? chosen : channelPalette[(size_t) (index % numChannelColours)]);
+}
+
 inline juce::Font font (float height, bool bold = false)
 {
     return juce::Font (juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain));
@@ -86,6 +94,23 @@ public:
     void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float minPos, float maxPos,
                            juce::Slider::SliderStyle style, juce::Slider& s) override
     {
+        if (style == juce::Slider::LinearHorizontal)
+        {
+            const float cy = (float) y + (float) h * 0.5f;
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle ((float) x, cy - 2.5f, (float) w, 5.0f, 2.0f);
+            g.setColour (colours::accent.withAlpha (s.isEnabled() ? 0.9f : 0.2f));
+            g.fillRoundedRectangle ((float) x, cy - 2.0f, juce::jmax (0.0f, pos - (float) x), 4.0f, 2.0f);
+            const juce::Rectangle<float> cap (pos - 7.0f, cy - 11.0f, 14.0f, 22.0f);
+            g.setColour (juce::Colours::black.withAlpha (0.5f));
+            g.fillRoundedRectangle (cap.translated (0.0f, 2.0f), 3.0f);
+            g.setGradientFill ({ juce::Colour (0xffd9dbde), cap.getX(), cap.getY(),
+                                 juce::Colour (0xff6f737a), cap.getX(), cap.getBottom(), false });
+            g.fillRoundedRectangle (cap, 3.0f);
+            g.setColour (juce::Colours::white);
+            g.fillRect (pos - 1.0f, cap.getY() + 2.0f, 2.0f, cap.getHeight() - 4.0f);
+            return;
+        }
         if (style != juce::Slider::LinearVertical)
         {
             LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, s);
@@ -94,8 +119,10 @@ public:
         const float cx = (float) x + (float) w * 0.5f;
         g.setColour (juce::Colours::black);
         g.fillRoundedRectangle (cx - 2.5f, (float) y, 5.0f, (float) h, 2.0f);
-        g.setColour (colours::accent.withAlpha (s.isEnabled() ? 0.55f : 0.2f));
-        g.fillRoundedRectangle (cx - 1.5f, pos, 3.0f, (float) (y + h) - pos, 1.5f);
+        const juce::Colour fill = s.getProperties().contains ("colour") ? juce::Colour ((juce::uint32) (int) s.getProperties()["colour"])
+                                                                         : colours::accent;
+        g.setColour (fill.withAlpha (s.isEnabled() ? 0.9f : 0.2f));
+        g.fillRoundedRectangle (cx - 2.0f, pos, 4.0f, (float) (y + h) - pos, 2.0f);
 
         const float capH = (float) getSliderThumbRadius (s) * 2.0f, capW = juce::jmin ((float) w - 2.0f, 30.0f);
         const juce::Rectangle<float> cap (cx - capW * 0.5f, pos - capH * 0.5f, capW, capH);
