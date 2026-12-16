@@ -262,6 +262,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     {
         auto* a = root->createNewChildElement ("arranger");
         a->setAttribute ("style", c.arranger.stylePath);
+        a->setAttribute ("folder", c.arranger.folder);
         a->setAttribute ("split", c.arranger.split);
         a->setAttribute ("sync", c.arranger.sync);
         a->setAttribute ("on", c.arranger.enabled);
@@ -298,6 +299,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     }
     auto* global = root->createNewChildElement ("global");
     global->addChildElement (patchToXml (*c.global).release());
+    root->createNewChildElement ("arrangerstrips")->addChildElement (patchToXml (*c.arrangerStrips).release());
     for (auto& set : c.sets)
     {
         auto* s = root->createNewChildElement ("set");
@@ -452,6 +454,7 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     if (auto* a = xml->getChildByName ("arranger"))
     {
         c.arranger.stylePath = a->getStringAttribute ("style");
+        c.arranger.folder = a->getStringAttribute ("folder");
         c.arranger.split = a->getIntAttribute ("split", 54);
         c.arranger.sync = a->getBoolAttribute ("sync");
         c.arranger.enabled = a->getBoolAttribute ("on");
@@ -483,6 +486,9 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     if (auto* a = xml->getChildByName ("aux"))
         if (auto* p = a->getChildByName ("patch"))
             c.aux = loader->readPatch (*p);
+    if (auto* g = xml->getChildByName ("arrangerstrips"))
+        if (auto* p = g->getChildByName ("patch"))
+            c.arrangerStrips = loader->readPatch (*p);
     if (auto* g = xml->getChildByName ("global"))
         if (auto* p = g->getChildByName ("patch"))
             c.global = loader->readPatch (*p);

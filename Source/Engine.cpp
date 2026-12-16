@@ -423,9 +423,13 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         for (auto& r : ringing)
             if (r != nullptr) { silence (*r); r = nullptr; }
         silence (*concert->global);
+        silence (*concert->arrangerStrips);
     }
 
-    if (current != nullptr)
+    // No modo Arranjo só tocam os canais do arranjo e os do concerto; no modo Palco, o patch.
+    if (arrangerOn)
+        processPatch (*concert->arrangerStrips, Mode::global, input, numIn, offset, n, *played);
+    else if (current != nullptr)
         processPatch (*current, Mode::active, input, numIn, offset, n, *played);
     processPatch (*concert->global, Mode::global, input, numIn, offset, n, *played);
     sendControllerState = false;

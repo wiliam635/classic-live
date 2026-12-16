@@ -31,7 +31,7 @@ inline juce::String targetName (const juce::String& t)
     if (t.startsWith ("aux")) return "Volume do auxiliar " + number;
 
     const auto where = t.startsWith ("vs") ? juce::String (" da faixa ") : t.startsWith ("g") ? juce::String (" do canal do concerto ")
-                     : t.startsWith ("x") ? juce::String (" do auxiliar ") : juce::String (" do canal ");
+                     : t.startsWith ("x") ? juce::String (" do auxiliar ") : t.startsWith ("y") ? juce::String (" da faixa do arranjo ") : juce::String (" do canal ");
     return (t.contains ("vol") ? "Volume" : t.contains ("pan") ? "Pan" : t.contains ("mute") ? "Mute" : "Solo") + where + number;
 }
 

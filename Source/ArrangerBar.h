@@ -13,6 +13,94 @@ inline juce::String noteLabel (int note)
     return juce::String (names[note % 12]) + juce::String (note / 12 - 2);   // C3 = 60, como nos teclados
 }
 
+// Lista de estilos de uma pasta, na lateral do modo Arranjo.
+class StyleBrowser : public juce::Component, private juce::ListBoxModel
+{
+public:
+    StyleBrowser()
+    {
+        folderButton.setButtonText (U ("Abrir pasta de estilos…"));
+        folderButton.onClick = [this]
+        {
+            chooser = std::make_unique<juce::FileChooser> (U ("Pasta com estilos"), folder.isDirectory() ? folder : juce::File::getSpecialLocation (juce::File::userHomeDirectory));
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                                  [this] (const juce::FileChooser& c)
+            {
+                if (c.getResult().isDirectory()) { setFolder (c.getResult()); if (onFolder) onFolder (folder); }
+            });
+        };
+        addAndMakeVisible (folderButton);
+        search.setTextToShowWhenEmpty (U ("Buscar estilo…"), colours::dim);
+        search.onTextChange = [this] { rebuild(); };
+        addAndMakeVisible (search);
+        list.setModel (this);
+        list.setRowHeight (28);
+        addAndMakeVisible (list);
+    }
+
+    std::function<void (const juce::File&)> onPick;
+    std::function<void (const juce::File&)> onFolder;
+    juce::File folder, loaded;
+
+    void setFolder (const juce::File& f)
+    {
+        folder = f;
+        all.clear();
+        if (f.isDirectory())
+            for (auto& file : f.findChildFiles (juce::File::findFiles, true, "*.sty;*.prs;*.sst;*.bcs;*.fps;*.ace;*.sff1;*.sff2"))
+                if (! file.getFileName().startsWith ("._")) all.add (file);
+        std::sort (all.begin(), all.end(), [] (const juce::File& a, const juce::File& b) { return a.getFileName().compareNatural (b.getFileName()) < 0; });
+        rebuild();
+    }
+
+    void setLoaded (const juce::File& f) { loaded = f; list.repaint(); }
+
+    void resized() override
+    {
+        auto area = getLocalBounds();
+        folderButton.setBounds (area.removeFromTop (30));
+        area.removeFromTop (6);
+        search.setBounds (area.removeFromTop (26));
+        area.removeFromTop (6);
+        list.setBounds (area);
+    }
+
+private:
+    juce::TextButton folderButton;
+    juce::TextEditor search;
+    juce::ListBox list;
+    juce::Array<juce::File> all, shown;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    static juce::String label (const juce::File& f) { return f.getFileNameWithoutExtension().upToFirstOccurrenceOf (".T", false, false); }
+
+    void rebuild()
+    {
+        shown.clear();
+        const auto text = search.getText().trim();
+        for (auto& f : all)
+            if (text.isEmpty() || label (f).containsIgnoreCase (text)) shown.add (f);
+        list.updateContent();
+        list.repaint();
+    }
+
+    int getNumRows() override { return shown.size(); }
+    void paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected) override
+    {
+        if (! juce::isPositiveAndBelow (row, shown.size())) return;
+        const bool isLoaded = shown[row] == loaded;
+        if (isLoaded) g.fillAll (colours::accent.withAlpha (0.85f));
+        else if (selected) g.fillAll (colours::raised);
+        g.setColour (isLoaded ? juce::Colours::white : colours::text);
+        g.setFont (font (14.0f, isLoaded));
+        g.drawText (label (shown[row]), 10, 0, w - 16, h, juce::Justification::centredLeft);
+    }
+    void listBoxItemClicked (int row, const juce::MouseEvent&) override
+    {
+        if (juce::isPositiveAndBelow (row, shown.size()) && onPick) onPick (shown[row]);
+    }
+};
+
 class ArrangerBar : public juce::Component, private juce::Timer
 {
 public:
@@ -35,7 +123,7 @@ public:
         syncButton.setTooltip (U ("O estilo começa quando você tocar o primeiro acorde"));
         make (splitButton, U ("Divisão ▾"), [this] { splitMenu(); });
         splitButton.setTooltip (U ("Teclas abaixo desta formam o acorde e não tocam som"));
-        make (createButton, U ("Criar canais"), [this] { if (onCreateChannels) onCreateChannels(); });
+        make (createButton, U ("Criar faixas do estilo"), [this] { if (onCreateChannels) onCreateChannels(); });
         createButton.setTooltip (U ("Cria um canal para cada faixa do estilo (bateria, baixo, acordes…), no concerto"));
 
         const char* const intros[] { "Intro A", "Intro B", "Intro C" };
@@ -62,6 +150,7 @@ public:
     std::function<void()> onCreateChannels;
     std::function<void (double bpm, int beats)> onStyleTempo;
     std::function<void (const juce::String&)> onMessage;
+    std::function<void (const juce::File&)> onLoaded;
 
     // Comandos (botões, MIDI): "arrStart", "arrSync", "arrIntro0", "arrMain1", "arrFill", "arrEnd2".
     void trigger (const juce::String& command)
@@ -98,6 +187,7 @@ public:
         }
         engine.withArranger ([&] (style::Player& p) { p.setStyle (loaded); });
         engine.concert->arranger.stylePath = file.getFullPathName();
+        if (onLoaded) onLoaded (file);
         if (onStyleTempo)
         {
             const auto* a = loaded->find ("Main A");
@@ -134,7 +224,7 @@ public:
         top.removeFromLeft (16);
         splitButton.setBounds (top.removeFromLeft (128));
         chordArea = top.removeFromLeft (170).withTrimmedLeft (14);
-        createButton.setBounds (top.removeFromRight (120));
+        createButton.setBounds (top.removeFromRight (170));
 
         area.removeFromTop (8);
         auto row = area.removeFromTop (34);

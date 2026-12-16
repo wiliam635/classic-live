@@ -88,7 +88,8 @@ private:
     juce::PopupMenu midiItems (const juce::String& target);
     juce::PopupMenu toolsItems();
     void mainMenu();
-    void toggleArranger (bool on);
+    void setMode (int mode);          // 0 palco, 1 VS, 2 arranjo
+    Patch* editTarget() const;        // onde os botões "+ instrumento" acrescentam canais
     void createArrangerChannels();
     void keyMenu (bool play);
     void beatsMenu();
@@ -135,7 +136,7 @@ private:
     std::vector<Row> rows;
     std::array<int, 128> lastController {};
     juce::Array<double> taps;
-    bool loading = false, vsMode = false, refreshingList = false;
+    bool loading = false, vsMode = false, arrangerMode = false, refreshingList = false;
     juce::String loadingText;
 
     juce::TextButton arrangerButton, menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
@@ -144,6 +145,7 @@ private:
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
     juce::OwnedArray<juce::TextButton> snapshotButtons;
     std::unique_ptr<ArrangerBar> arrangerBar;
+    std::unique_ptr<StyleBrowser> styleBrowser;
     juce::Slider bpmSlider;
     Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;

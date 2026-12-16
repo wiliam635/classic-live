@@ -29,7 +29,7 @@ class StripView : public juce::Component
 public:
     static constexpr int width = 128, maxVisibleSlots = 5;
 
-    StripView (MainComponent& o, Patch& p, int i, bool isGlobal)
+    StripView (MainComponent& o, Patch& p, int i, bool isGlobal, char customScope = 0)
         : owner (o), patch (p), index (i), strip (*p.strips[(size_t) i]), global (isGlobal)
     {
         applyColour();
@@ -57,7 +57,7 @@ public:
         };
         addAndMakeVisible (output);
 
-        const juce::String scope (strip.isAux ? "x" : global ? "g" : "");
+        const juce::String scope (strip.isAux ? "x" : customScope != 0 ? juce::String::charToString ((juce::juce_wchar) customScope) : global ? "g" : "");
         gain.target = strip.isAux ? "aux" + juce::String (index) : scope + "vol" + juce::String (index);
         pan.target  = scope + "pan" + juce::String (index);
         mute.target = scope + "mute" + juce::String (index);

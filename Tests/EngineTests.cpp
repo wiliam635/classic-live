@@ -528,7 +528,12 @@ int main (int argc, char** argv)
         strip->name = "Baixo";
         strip->arrangerTrack = 3;                           // faixa Baixo
         strip->slots.push_back (internalSlot ("Classic Keys"));
-        concert2->global->strips.push_back (std::move (strip));
+        concert2->arrangerStrips->strips.push_back (std::move (strip));
+        auto right = std::make_unique<Strip>();
+        right->name = "Mao direita";
+        right->slots.push_back (internalSlot ("Classic Keys"));
+        auto* rightHand = right.get();
+        concert2->arrangerStrips->strips.push_back (std::move (right));
         arr.setConcert (std::move (concert2));
         arr.prepare (48000.0, 256);
         arr.activate (solo);
@@ -545,19 +550,21 @@ int main (int argc, char** argv)
         arr.withArranger ([&] (style::Player& p) { p.setStyle (st); p.start (false); });
 
         check (run (arr, 20) < 0.0001f, "arranjo desligado não toca");
+        check (run (arr, 4, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100))) > 0.01f, "modo Palco toca o patch");
+        run (arr, 4, one (juce::MidiMessage::noteOff (1, 60)));
         arr.arrangerOn = true;
         check (run (arr, 40) > 0.01f, "faixa do estilo toca no canal marcado");
 
         // tecla grave vira acorde e não soa no canal comum; tecla aguda soa
         const float low = run (arr, 4, one (juce::MidiMessage::noteOn (1, 43, (juce::uint8) 100)));
-        check (solo->strips[0]->heldCount == 0, "tecla abaixo da divisão não vai para o canal comum");
+        check (rightHand->heldCount == 0, "tecla abaixo da divisão não vai para o canal comum");
         juce::MidiBuffer chord;
         chord.addEvent (juce::MidiMessage::noteOn (1, 47, (juce::uint8) 100), 0);
         chord.addEvent (juce::MidiMessage::noteOn (1, 50, (juce::uint8) 100), 0);
         run (arr, 4, chord);
         check (arr.arranger.chord().root == 7 && arr.arranger.chord().type == style::ChordType::major, "acorde da mão esquerda chega ao arranjador");
         run (arr, 4, one (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100)));
-        check (solo->strips[0]->heldCount == 1, "tecla acima da divisão toca normalmente");
+        check (rightHand->heldCount == 1 && solo->strips[0]->heldCount == 0, "tecla acima da divisão toca só no modo Arranjo");
         (void) low;
         arr.panic();
         run (arr, 4);

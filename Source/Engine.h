@@ -107,12 +107,13 @@ struct Concert
     std::unique_ptr<Patch> global = std::make_unique<Patch>();   // canais sempre ativos
     std::atomic<float> masterDb { 0.0f };
     std::unique_ptr<Patch> aux = std::make_unique<Patch>();      // um canal por send
+    std::unique_ptr<Patch> arrangerStrips = std::make_unique<Patch>();   // canais do modo Arranjo (só soam nele)
     std::vector<Mapping> mappings;
     std::vector<std::unique_ptr<Song>> songs;                    // modo VS
 
     struct Arranger
     {
-        juce::String stylePath;
+        juce::String stylePath, folder;   // estilo aberto e pasta de estilos
         int split = 54;           // teclas abaixo disto (Fá#2) formam o acorde
         bool sync = false;        // Sync Start: começa ao tocar o primeiro acorde
         bool enabled = false;
@@ -123,6 +124,7 @@ struct Concert
         auto result = allPatches();
         result.push_back (global.get());
         result.push_back (aux.get());
+        result.push_back (arrangerStrips.get());
         return result;
     }
 
