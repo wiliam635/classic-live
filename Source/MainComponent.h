@@ -2,6 +2,7 @@
 #include "Host.h"
 #include "Theme.h"
 #include "Midi.h"
+#include "ArrangerBar.h"
 
 namespace cl
 {
@@ -29,6 +30,7 @@ public:
     void openFile (const juce::File&);
     void requestQuit (std::function<void()> quit);
     void newDemoConcert();
+    void showArranger (const juce::File& styleFile);
     void showVsDemo();
     bool vsReady() const;   // ondas carregadas (captura de tela)     // usado só pelas capturas
     void showMidiMenu (juce::Component& control, const juce::String& target) override;
@@ -86,6 +88,8 @@ private:
     juce::PopupMenu midiItems (const juce::String& target);
     juce::PopupMenu toolsItems();
     void mainMenu();
+    void toggleArranger (bool on);
+    void createArrangerChannels();
     void keyMenu (bool play);
     void beatsMenu();
     void setMenu();
@@ -134,11 +138,12 @@ private:
     bool loading = false, vsMode = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
+    juce::TextButton arrangerButton, menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
                      playInButton, hearInButton, beatsButton, setButton, prevButton, nextButton, plusButton,
                      saveSnapshotButton, addInstrumentButton, addAudioButton;
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
     juce::OwnedArray<juce::TextButton> snapshotButtons;
+    std::unique_ptr<ArrangerBar> arrangerBar;
     juce::Slider bpmSlider;
     Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;

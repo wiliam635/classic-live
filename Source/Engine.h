@@ -4,6 +4,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "Common.h"
 #include "Multitrack.h"
+#include "Style.h"
 
 namespace cl
 {
@@ -40,6 +41,7 @@ struct Strip
     std::atomic<bool> useMod { true }, useBend { true };
     std::atomic<int> velCurve { 0 };       // 0 normal, 1 leve, 2 pesada, 3 fixa
     std::atomic<juce::uint32> colour { 0 };   // 0 = cor automática pela posição do canal
+    std::atomic<int> arrangerTrack { 0 };     // 0 = toca o que você toca; 1–8 = recebe só essa faixa do arranjador
 
     // somente thread de áudio
     std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
@@ -108,6 +110,14 @@ struct Concert
     std::vector<Mapping> mappings;
     std::vector<std::unique_ptr<Song>> songs;                    // modo VS
 
+    struct Arranger
+    {
+        juce::String stylePath;
+        int split = 54;           // teclas abaixo disto (Fá#2) formam o acorde
+        bool sync = false;        // Sync Start: começa ao tocar o primeiro acorde
+        bool enabled = false;
+    } arranger;
+
     std::vector<Patch*> everyPatch() const
     {
         auto result = allPatches();
@@ -152,6 +162,12 @@ public:
     std::atomic<float> masterPeak { 0.0f };
     std::atomic<bool> patchLock { false };     // trava as trocas de patch (lista, Prev/Next, MIDI)
     std::atomic<int> midiActivity { 0 };
+
+    // Arranjador: estilo tocado pelo acorde da mão esquerda; cada faixa vai para os canais marcados.
+    style::Player arranger;
+    std::atomic<bool> arrangerOn { false };
+    std::atomic<int> arrangerSplit { 54 };
+    template <typename F> void withArranger (F&& f) { const juce::ScopedLock sl (lock); f (arranger); }
 
     Patch* activePatch() const { return active.load(); }
     double sampleRate() const { return rate; }
@@ -234,7 +250,9 @@ private:
     std::atomic<bool> recording { false };
     std::array<std::atomic<float>, tunerSize> tunerRing {};
     std::atomic<int> tunerWrite { 0 };
-    juce::MidiBuffer chunkMidi, liveMidi;
+    juce::MidiBuffer chunkMidi, liveMidi, playedMidi;
+    std::array<juce::MidiBuffer, style::numTracks> arrangerMidi;
+    std::array<bool, 128> chordHeld {};
 
     // estado dos controladores, repassado ao patch recém-ativado
     std::array<int, 16> pedalValue {}, bendValue {}, modValue {};

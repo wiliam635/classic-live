@@ -21,6 +21,12 @@ inline juce::String targetName (const juce::String& t)
     if (t == "tuner")     return "Afinador";
     if (t == "panic")     return u ("Pânico");
     if (t == "lock")      return "Travar patch";
+    if (t == "arrStart")  return "Arranjo: Start/Stop";
+    if (t == "arrSync")   return "Arranjo: Sync Start";
+    if (t == "arrFill")   return "Arranjo: Fill";
+    if (t.startsWith ("arrIntro")) return "Arranjo: Intro " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
+    if (t.startsWith ("arrMain"))  return "Arranjo: Main " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
+    if (t.startsWith ("arrEnd"))   return "Arranjo: Ending " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
     if (t.startsWith ("snap")) return "Snapshot " + number;
     if (t.startsWith ("aux")) return "Volume do auxiliar " + number;
 

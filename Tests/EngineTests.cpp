@@ -432,6 +432,138 @@ int main (int argc, char** argv)
         check (problems.size() >= 1, "plug-in ausente e avisado");
     }
 
+    // ---- arranjador de estilos
+    {
+        using namespace style;
+        std::array<bool, 128> held {};
+        auto chordOf = [&] (std::initializer_list<int> notes, Chord& c)
+        {
+            held.fill (false);
+            for (int n : notes) held[(size_t) n] = true;
+            return recognise (held, c);
+        };
+        Chord c;
+        check (chordOf ({ 48, 52, 55 }, c) && c.root == 0 && c.type == ChordType::major, "acorde: Dó maior");
+        check (chordOf ({ 45, 48, 52 }, c) && c.root == 9 && c.type == ChordType::minor, "acorde: Lá menor");
+        check (chordOf ({ 43, 47, 50, 53 }, c) && c.root == 7 && c.type == ChordType::dom7, "acorde: Sol com sétima");
+        check (chordOf ({ 41, 45, 48, 52 }, c) && c.root == 5 && c.type == ChordType::major7, "acorde: Fá com sétima maior");
+        check (chordOf ({ 50 }, c) && c.root == 2 && c.type == ChordType::major, "uma nota vale acorde maior");
+        check (chordOf ({ 36, 40, 43 }, c) && c.root == 0, "acorde: oitava grave");
+        check (! chordOf ({}, c), "sem teclas, sem acorde");
+
+        Rule chordRule; chordRule.rootFixed = true; chordRule.type = 2; chordRule.highKey = 7;
+        check (transpose (64, { 9, ChordType::minor }, chordRule) == 60, "mi vira dó em Lá menor (3ª menor, raiz fixa -3)");
+        Rule bassRule; bassRule.type = 3; bassRule.highKey = 5; bassRule.low = 28; bassRule.high = 60;
+        check (transpose (36, { 7, ChordType::major }, bassRule) == 31, "baixo em Sol desce para a região grave");
+        Rule drums; drums.rhythm = true;
+        check (transpose (38, { 7, ChordType::minor }, drums) == 38, "bateria nunca transpõe");
+
+        auto st = std::make_shared<Style>();
+        st->ppq = 480;
+        auto section = [&] (const char* name, int bars)
+        {
+            Section sec;
+            sec.name = name;
+            sec.length = bars * 4 * 480;
+            for (int ch = 0; ch < 16; ++ch) sec.rules[(size_t) ch] = Rule {};
+            sec.rules[9].track = 1; sec.rules[9].rhythm = true;       // bateria
+            sec.rules[10].track = 2; sec.rules[10].type = 3; sec.rules[10].highKey = 11;   // baixo
+            for (int beat = 0; beat < bars * 4; ++beat)
+            {
+                sec.notes.push_back ({ beat * 480, 240, 9, 36, 100 });
+                if (beat % 4 == 0) sec.notes.push_back ({ beat * 480, 1920, 10, 36, 90 });   // baixo: uma nota por compasso
+            }
+            st->sections.push_back (std::move (sec));
+        };
+        section ("Main A", 2); section ("Main B", 2); section ("Fill In BB", 1); section ("Ending A", 1);
+
+        Player player;
+        player.setStyle (st);
+        player.setChord ({ 7, ChordType::major });
+        std::array<juce::MidiBuffer, numTracks> out;
+        auto count = [&] (int track, bool on) { int n = 0; for (auto m : out[(size_t) track]) n += on ? m.getMessage().isNoteOn() : m.getMessage().isNoteOff(); return n; };
+        auto lowestOn = [&] (int track) { int v = 999; for (auto m : out[(size_t) track]) if (m.getMessage().isNoteOn()) v = juce::jmin (v, m.getMessage().getNoteNumber()); return v; };
+        auto block = [&] { for (auto& o : out) o.clear(); player.process (out, 44100, 44100.0, 120.0); };   // 1 s a 120 bpm = 2 tempos
+
+        block();
+        check (! player.running() && count (1, true) == 0, "parado não toca");
+        player.start (false);
+        block();                                   // 2 tempos
+        check (player.running() && player.sectionName() == "Main A", "start entra na parte principal");
+        check (count (1, true) == 2 && count (2, true) == 1, "duas batidas da bateria e uma nota de baixo em 1 s a 120 bpm");
+        check (lowestOn (2) == 43 && lowestOn (1) == 36, "baixo segue o acorde (Sol) e a bateria não");
+        player.setChord ({ 0, ChordType::major });
+        block();
+        check (count (2, false) >= 1 && count (2, true) >= 1, "troca de acorde refaz a nota do baixo");
+        block(); block();                          // passa o fim da parte (2 compassos = 4 s) e volta ao começo
+        check (player.sectionName() == "Main A", "a parte principal repete");
+        player.requestMain (1);
+        for (int i = 0; i < 4 && player.sectionName() != "Fill In BB"; ++i) block();
+        check (player.sectionName() == "Fill In BB", "trocar de parte entra pelo fill");
+        for (int i = 0; i < 4 && player.sectionName() != "Main B"; ++i) block();
+        check (player.sectionName() == "Main B", "depois do fill entra na nova parte");
+        player.requestEnding (0);
+        for (int i = 0; i < 8 && player.running(); ++i) block();
+        check (! player.running(), "o final para o estilo");
+        player.start (true);
+        block();
+        check (player.state() == Player::State::waiting && count (1, true) == 0, "sync start espera o acorde");
+        player.chordPressed();
+        block();
+        check (player.running() && count (1, true) > 0, "sync start começa ao tocar o acorde");
+        player.stop();
+        block();
+        check (! player.running(), "stop para");
+    }
+
+    // ---- arranjador dentro do motor: faixa do estilo, divisão do teclado e acorde
+    {
+        Engine arr;
+        auto concert2 = std::make_unique<Concert>();
+        auto set2 = std::make_unique<Set>();
+        set2->patches.push_back (keysPatch ("Solo"));      // canal que toca o que você toca
+        auto* solo = set2->patches[0].get();
+        concert2->sets.push_back (std::move (set2));
+        auto strip = std::make_unique<Strip>();
+        strip->name = "Baixo";
+        strip->arrangerTrack = 3;                           // faixa Baixo
+        strip->slots.push_back (internalSlot ("Classic Keys"));
+        concert2->global->strips.push_back (std::move (strip));
+        arr.setConcert (std::move (concert2));
+        arr.prepare (48000.0, 256);
+        arr.activate (solo);
+
+        auto st = std::make_shared<style::Style>();
+        st->ppq = 480;
+        style::Section sec;
+        sec.name = "Main A";
+        sec.length = 4 * 4 * 480;
+        for (int c = 0; c < 16; ++c) sec.rules[(size_t) c] = style::Rule {};
+        sec.rules[10].track = 2; sec.rules[10].type = 3; sec.rules[10].highKey = 11;
+        for (int beat = 0; beat < 16; ++beat) sec.notes.push_back ({ beat * 480, 400, 10, 48, 100 });
+        st->sections.push_back (std::move (sec));
+        arr.withArranger ([&] (style::Player& p) { p.setStyle (st); p.start (false); });
+
+        check (run (arr, 20) < 0.0001f, "arranjo desligado não toca");
+        arr.arrangerOn = true;
+        check (run (arr, 40) > 0.01f, "faixa do estilo toca no canal marcado");
+
+        // tecla grave vira acorde e não soa no canal comum; tecla aguda soa
+        const float low = run (arr, 4, one (juce::MidiMessage::noteOn (1, 43, (juce::uint8) 100)));
+        check (solo->strips[0]->heldCount == 0, "tecla abaixo da divisão não vai para o canal comum");
+        juce::MidiBuffer chord;
+        chord.addEvent (juce::MidiMessage::noteOn (1, 47, (juce::uint8) 100), 0);
+        chord.addEvent (juce::MidiMessage::noteOn (1, 50, (juce::uint8) 100), 0);
+        run (arr, 4, chord);
+        check (arr.arranger.chord().root == 7 && arr.arranger.chord().type == style::ChordType::major, "acorde da mão esquerda chega ao arranjador");
+        run (arr, 4, one (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100)));
+        check (solo->strips[0]->heldCount == 1, "tecla acima da divisão toca normalmente");
+        (void) low;
+        arr.panic();
+        run (arr, 4);
+        check (! arr.arranger.running(), "pânico para o estilo");
+    }
+
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;
     return failures == 0 ? 0 : 1;
 }

@@ -185,6 +185,7 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
     e->setAttribute ("solo", s.solo.load());
     e->setAttribute ("sustain", s.sustain.load());
     e->setAttribute ("channel", s.midiChannel.load());
+    e->setAttribute ("arr", s.arrangerTrack.load());
     e->setAttribute ("keyLow", s.keyLow.load());
     e->setAttribute ("keyHigh", s.keyHigh.load());
     e->setAttribute ("velLow", s.velLow.load());
@@ -258,6 +259,13 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     root->setAttribute ("active", activeIndex);
     root->setAttribute ("bpm", bpm);
     root->setAttribute ("master", (double) c.masterDb.load());
+    {
+        auto* a = root->createNewChildElement ("arranger");
+        a->setAttribute ("style", c.arranger.stylePath);
+        a->setAttribute ("split", c.arranger.split);
+        a->setAttribute ("sync", c.arranger.sync);
+        a->setAttribute ("on", c.arranger.enabled);
+    }
     for (auto& entry : c.mappings)
     {
         auto* m = root->createNewChildElement ("cc");
@@ -371,6 +379,7 @@ struct Loader : std::enable_shared_from_this<Loader>
             s->solo = x->getBoolAttribute ("solo");
             s->sustain = x->getBoolAttribute ("sustain", true);
             s->midiChannel = x->getIntAttribute ("channel");
+            s->arrangerTrack = x->getIntAttribute ("arr");
             s->keyLow = x->getIntAttribute ("keyLow", 0);
             s->keyHigh = x->getIntAttribute ("keyHigh", 127);
             s->velLow = x->getIntAttribute ("velLow", 1);
@@ -440,6 +449,13 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     auto& c = *loader->concert;
     c.name = xml->getStringAttribute ("name", c.name);
     c.masterDb = (float) xml->getDoubleAttribute ("master");
+    if (auto* a = xml->getChildByName ("arranger"))
+    {
+        c.arranger.stylePath = a->getStringAttribute ("style");
+        c.arranger.split = a->getIntAttribute ("split", 54);
+        c.arranger.sync = a->getBoolAttribute ("sync");
+        c.arranger.enabled = a->getBoolAttribute ("on");
+    }
     loader->activeIndex = xml->getIntAttribute ("active");
     loader->bpm = xml->getDoubleAttribute ("bpm", 120.0);
     for (auto* m : xml->getChildWithTagNameIterator ("cc"))

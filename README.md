@@ -21,6 +21,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Modo VS**: multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
 - **Separar uma música** (modo VS) em Drum, Bass, Guitar, Piano, Vox e Outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
 - **BPM automático** no modo VS: detecta as batidas da música, inclusive com andamento variável e nos trechos sem bateria, e o metrônomo as acompanha (÷2 e ×2 corrigem a leitura). Na primeira vez baixa um modelo de 190 MB.
+- **Arranjo** (botão Arranjo): toca estilos de teclado arranjador Yamaha (`.sty`, `.prs`, `.sst`, SFF1/SFF2, **sem proteção**; os `.cpf` e `.ppf` criptografados da Yamaha não abrem). O acorde da mão esquerda (teclas abaixo da divisão) comanda as faixas Bateria, Baixo, Acorde 1 e 2, Pad e Frases, cada uma num canal do mixer com o VST que você escolher (botão Criar canais, depois "+ instrumento"). Partes Intro A–C, Main A–D, Fill e Ending A–C, Sync Start, e todos os botões aceitam MIDI CC pelo botão direito. O estilo só traz as notas: timbres e volumes do arquivo são ignorados.
 - **Metrônomo** endereçável a qualquer saída da interface.
 - Até **4 canais auxiliares** com efeitos, sends por canal.
 - **Ajustes de patch**: program change e banco, transposição, compasso, andamento, cor, notas e corte do patch anterior.
