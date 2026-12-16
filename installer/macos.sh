@@ -14,6 +14,8 @@ if [ -n "${MOTOR_DIR:-}" ]; then
   chmod +x "$STAGE/root/Classic Live.app/Contents/Resources/motor/demucs-mlx-swift"
 fi
 codesign --force --deep --sign - "$STAGE/root/Classic Live.app"
+# o disco do SSD (ExFAT) grava tudo como rwx------: ajusta para o padrão dos aplicativos
+chmod -R u+rwX,go+rX,go-w "$STAGE/root/Classic Live.app"
 pkgbuild --analyze --root "$STAGE/root" "$STAGE/components.plist"
 plutil -replace 0.BundleIsRelocatable -bool NO "$STAGE/components.plist"
 pkgbuild --root "$STAGE/root" --component-plist "$STAGE/components.plist" \
