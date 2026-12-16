@@ -212,14 +212,14 @@ std::vector<double> grid (const std::vector<float>& logits)
     for (size_t i = 1; i < raw.size(); ++i) { gaps.push_back (raw[i] - raw[i - 1]); mids.push_back (0.5 * (raw[i] + raw[i - 1])); }
     const double global = median (gaps);
     std::vector<double> period ((size_t) frames);
-    std::vector<double> near;
+    std::vector<double> closeGaps;
     for (int f = 0; f < frames; ++f)
     {
         const double t = f / (double) fps;
-        near.clear();
+        closeGaps.clear();
         for (size_t i = 0; i < gaps.size(); ++i)
-            if (std::abs (mids[i] - t) < 12.0 && gaps[i] > global / 1.4 && gaps[i] < global * 1.4) near.push_back (gaps[i]);
-        period[(size_t) f] = (near.size() >= 4 ? median (near) : global) * fps;
+            if (std::abs (mids[i] - t) < 12.0 && gaps[i] > global / 1.4 && gaps[i] < global * 1.4) closeGaps.push_back (gaps[i]);
+        period[(size_t) f] = (closeGaps.size() >= 4 ? median (closeGaps) : global) * fps;
     }
 
     std::vector<double> score ((size_t) frames, 0.0);
