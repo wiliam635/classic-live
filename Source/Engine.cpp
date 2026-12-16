@@ -263,6 +263,13 @@ void Engine::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessag
         return;
     }
 
+    if (learningNote && m.isNoteOn())
+    {
+        learnedNote = m.getNoteNumber();
+        learningNote = false;
+        return;
+    }
+
     auto stamped = m;
     if (stamped.getTimeStamp() == 0)
         stamped.setTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001);
@@ -579,7 +586,13 @@ void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce:
             if (mode == Mode::ringing) continue;
             const int note = m.getNoteNumber(), velocity = m.getVelocity();
             if (note < strip.keyLow || note > strip.keyHigh || velocity < strip.velLow || velocity > strip.velHigh) continue;
-            const int sent = note + strip.transpose + patchTranspose;
+            int target = note;
+            if (strip.drumMapOn)
+            {
+                target = strip.drumMap[(size_t) note];
+                if (target < 0) continue;
+            }
+            const int sent = target + strip.transpose + patchTranspose;
             if (sent < 0 || sent > 127) continue;
             if (held[(size_t) note] != 0)
                 out.addEvent (juce::MidiMessage::noteOff (channel, held[(size_t) note] - 1), meta.samplePosition);
@@ -690,6 +703,18 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
             routeMidi (strip, mode, 0, arrangerMidi[(size_t) track - 1], strip.midi);
         else
             routeMidi (strip, mode, mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift(), midi, strip.midi);
+        if (const int preview = strip.previewNote.exchange (-1); preview >= 0 && mode != Mode::ringing)
+        {
+            if (strip.previewHeld >= 0) strip.midi.addEvent (juce::MidiMessage::noteOff (1, strip.previewHeld), 0);
+            strip.midi.addEvent (juce::MidiMessage::noteOn (1, preview, (juce::uint8) 100), 0);
+            strip.previewHeld = preview;
+            strip.previewSamples = (int) (rate * 0.4);
+        }
+        else if (strip.previewHeld >= 0 && (strip.previewSamples -= n) <= 0)
+        {
+            strip.midi.addEvent (juce::MidiMessage::noteOff (1, strip.previewHeld), 0);
+            strip.previewHeld = -1;
+        }
         if (patch.cutting)
         {
             releaseAll (strip, strip.midi);

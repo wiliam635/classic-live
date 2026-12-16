@@ -25,6 +25,8 @@ struct Slot
 
 struct Strip
 {
+    Strip() { for (int i = 0; i < 128; ++i) drumMap[(size_t) i] = (signed char) i; }
+
     juce::String name;
     bool isAudio = false;
     int audioInput = 0;          // primeiro canal de entrada
@@ -43,7 +45,13 @@ struct Strip
     std::atomic<juce::uint32> colour { 0 };   // 0 = cor automática pela posição do canal
     std::atomic<int> arrangerTrack { 0 };     // 0 = toca o que você toca; 1–8 = recebe só essa faixa do arranjador
 
+    // Mapa de bateria: nota que chega -> nota que o VST espera (-1 = não toca). Para faixas de bateria do arranjo.
+    std::array<std::atomic<signed char>, 128> drumMap {};
+    std::atomic<bool> drumMapOn { false };
+    std::atomic<int> previewNote { -1 };      // pedido da interface para ouvir uma nota
+
     // somente thread de áudio
+    int previewHeld = -1, previewSamples = 0;
     std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
     int heldCount = 0;
     juce::MidiBuffer midi, slotMidi;
@@ -164,6 +172,8 @@ public:
     std::atomic<float> masterPeak { 0.0f };
     std::atomic<bool> patchLock { false };     // trava as trocas de patch (lista, Prev/Next, MIDI)
     std::atomic<int> midiActivity { 0 };
+    std::atomic<bool> learningNote { false };   // aprende a próxima nota tocada, sem tocar o som
+    std::atomic<int> learnedNote { -1 };
 
     // Arranjador: estilo tocado pelo acorde da mão esquerda; cada faixa vai para os canais marcados.
     style::Player arranger;

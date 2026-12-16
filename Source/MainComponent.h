@@ -37,6 +37,8 @@ public:
 
     // usados pelas vistas
     int outputCount() const;
+    void showDrumMapDemo();
+    void showDrumMap (Strip&, juce::Component& anchor);
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
     void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);

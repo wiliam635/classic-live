@@ -186,6 +186,13 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
     e->setAttribute ("sustain", s.sustain.load());
     e->setAttribute ("channel", s.midiChannel.load());
     e->setAttribute ("arr", s.arrangerTrack.load());
+    if (s.drumMapOn)
+    {
+        juce::StringArray changes;
+        for (int i = 0; i < 128; ++i)
+            if (s.drumMap[(size_t) i] != i) changes.add (juce::String (i) + ":" + juce::String ((int) s.drumMap[(size_t) i]));
+        e->setAttribute ("drummap", changes.joinIntoString (","));
+    }
     e->setAttribute ("keyLow", s.keyLow.load());
     e->setAttribute ("keyHigh", s.keyHigh.load());
     e->setAttribute ("velLow", s.velLow.load());
@@ -382,6 +389,16 @@ struct Loader : std::enable_shared_from_this<Loader>
             s->sustain = x->getBoolAttribute ("sustain", true);
             s->midiChannel = x->getIntAttribute ("channel");
             s->arrangerTrack = x->getIntAttribute ("arr");
+            if (x->hasAttribute ("drummap"))
+            {
+                for (auto& pair : juce::StringArray::fromTokens (x->getStringAttribute ("drummap"), ",", {}))
+                {
+                    const int from = pair.upToFirstOccurrenceOf (":", false, false).getIntValue();
+                    if (juce::isPositiveAndBelow (from, 128))
+                        s->drumMap[(size_t) from] = (signed char) juce::jlimit (-1, 127, pair.fromFirstOccurrenceOf (":", false, false).getIntValue());
+                }
+                s->drumMapOn = true;
+            }
             s->keyLow = x->getIntAttribute ("keyLow", 0);
             s->keyHigh = x->getIntAttribute ("keyHigh", 127);
             s->velLow = x->getIntAttribute ("velLow", 1);

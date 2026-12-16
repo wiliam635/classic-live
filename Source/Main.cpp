@@ -172,6 +172,7 @@ public:
             view.setSize (1280, 800);
             if (args.contains ("--demo")) view.newDemoConcert();
             if (const int e = args.indexOf ("--estilo"); e >= 0 && e + 1 < args.size()) view.showArranger (juce::File (args[e + 1]));
+            if (args.contains ("--bateria")) view.showDrumMapDemo();
             if (args.contains ("--vs"))
             {
                 view.showVsDemo();

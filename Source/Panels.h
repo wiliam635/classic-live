@@ -204,4 +204,161 @@ private:
     double frequency = 0, cents = 0;
     int note = 69;
 };
+//==============================================================================
+// Mapa da bateria: para cada peça (bumbo, caixa, chimbal…) diz qual nota o seu VST de bateria espera.
+// Os estilos usam as notas do General MIDI; "Aprender" pega a nota da tecla que você tocar.
+class DrumMapPanel : public juce::Component, private juce::Timer
+{
+public:
+    struct Piece { const char* name; int note; };
+    static const std::vector<Piece>& pieces()
+    {
+        static const std::vector<Piece> all {
+            { "Bumbo", 36 }, { "Bumbo 2", 35 }, { "Caixa", 38 }, { "Caixa 2", 40 }, { "Aro da caixa", 37 }, { "Palma", 39 },
+            { "Tom 1 (agudo)", 50 }, { "Tom 2", 48 }, { "Tom 3", 47 }, { "Tom 4", 45 }, { "Tom 5", 43 }, { "Tom 6 (surdo)", 41 },
+            { "Chimbal fechado", 42 }, { "Chimbal pedal", 44 }, { "Chimbal aberto", 46 },
+            { "Prato de ataque 1", 49 }, { "Prato de ataque 2", 57 }, { "Prato de condução", 51 }, { "Condução 2", 59 },
+            { "Sino do prato", 53 }, { "China", 52 }, { "Splash", 55 }, { "Pandeiro", 54 }, { "Cowbell", 56 }, { "Vibraslap", 58 } };
+        return all;
+    }
+
+    DrumMapPanel (Engine& e, Strip& s) : engine (e), strip (s)
+    {
+        title.setText (U ("Mapa da bateria: ") + strip.name, juce::dontSendNotification);
+        title.setFont (font (15.0f, true));
+        addAndMakeVisible (title);
+        hint.setText (U ("Os estilos tocam em General MIDI (bumbo 36, caixa 38…). Diga em que nota o seu VST espera cada peça: clique em Aprender e toque a tecla dessa peça, ou use Testar para ouvir."),
+                      juce::dontSendNotification);
+        hint.setFont (font (12.0f));
+        hint.setColour (juce::Label::textColourId, colours::dim);
+        hint.setMinimumHorizontalScale (1.0f);
+        addAndMakeVisible (hint);
+        reset.setButtonText (U ("Voltar ao General MIDI"));
+        reset.onClick = [this]
+        {
+            for (int i = 0; i < 128; ++i) strip.drumMap[(size_t) i] = (signed char) i;
+            strip.drumMapOn = false;
+            rebuild();
+        };
+        addAndMakeVisible (reset);
+
+        for (int i = 0; i < (int) pieces().size(); ++i)
+        {
+            auto* row = rows.add (new Row());
+            row->label.setText (pieces()[(size_t) i].name, juce::dontSendNotification);
+            row->label.setFont (font (13.0f));
+            row->value.setButtonText ("");
+            row->value.onClick = [this, i] { noteMenu (i); };
+            row->learn.setButtonText ("Aprender");
+            row->learn.setClickingTogglesState (false);
+            row->learn.onClick = [this, i] { startLearning (i); };
+            row->test.setButtonText ("Testar");
+            row->test.onClick = [this, i] { strip.previewNote = target (i); };
+            for (juce::Component* c : { (juce::Component*) &row->label, (juce::Component*) &row->value,
+                                        (juce::Component*) &row->learn, (juce::Component*) &row->test })
+                list.addAndMakeVisible (c);
+        }
+        viewport.setViewedComponent (&list, false);
+        viewport.setScrollBarsShown (true, false);
+        addAndMakeVisible (viewport);
+        setSize (470, 560);
+        rebuild();
+        startTimerHz (15);
+    }
+
+    ~DrumMapPanel() override { engine.learningNote = false; }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (12);
+        title.setBounds (area.removeFromTop (24));
+        hint.setBounds (area.removeFromTop (48));
+        reset.setBounds (area.removeFromBottom (28));
+        area.removeFromBottom (8);
+        viewport.setBounds (area);
+        const int h = 30;
+        list.setSize (area.getWidth() - 10, (int) rows.size() * h);
+        for (int i = 0; i < rows.size(); ++i)
+        {
+            auto r = juce::Rectangle<int> (0, i * h, list.getWidth(), h).reduced (0, 2);
+            rows[i]->label.setBounds (r.removeFromLeft (140));
+            rows[i]->value.setBounds (r.removeFromLeft (92));
+            r.removeFromLeft (6);
+            rows[i]->learn.setBounds (r.removeFromLeft (80));
+            r.removeFromLeft (6);
+            rows[i]->test.setBounds (r.removeFromLeft (70));
+        }
+    }
+
+private:
+    struct Row
+    {
+        juce::Label label;
+        juce::TextButton value, learn, test;
+    };
+
+    Engine& engine;
+    Strip& strip;
+    juce::Label title, hint;
+    juce::TextButton reset;
+    juce::Viewport viewport;
+    juce::Component list;
+    juce::OwnedArray<Row> rows;
+    int learning = -1;
+
+    int target (int piece) const
+    {
+        const int t = strip.drumMap[(size_t) pieces()[(size_t) piece].note];
+        return t < 0 ? pieces()[(size_t) piece].note : t;
+    }
+
+    void setTarget (int piece, int note)
+    {
+        strip.drumMap[(size_t) pieces()[(size_t) piece].note] = (signed char) note;
+        bool changed = false;
+        for (int i = 0; i < 128; ++i) changed = changed || strip.drumMap[(size_t) i] != i;
+        strip.drumMapOn = changed;
+        rebuild();
+    }
+
+    void noteMenu (int piece)
+    {
+        juce::PopupMenu menu;
+        for (int n = 24; n <= 96; ++n)
+            menu.addItem (noteLabel (n) + " (" + juce::String (n) + ")", true, target (piece) == n, [this, piece, n] { setTarget (piece, n); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (rows[piece]->value).withMaximumNumColumns (4));
+    }
+
+    void startLearning (int piece)
+    {
+        learning = piece;
+        engine.learnedNote = -1;
+        engine.learningNote = true;
+        rebuild();
+    }
+
+    void rebuild()
+    {
+        for (int i = 0; i < rows.size(); ++i)
+        {
+            rows[i]->value.setButtonText (noteLabel (target (i)) + " (" + juce::String (target (i)) + ")");
+            rows[i]->learn.setButtonText (learning == i ? U ("toque a tecla…") : U ("Aprender"));
+            rows[i]->learn.setToggleState (learning == i, juce::dontSendNotification);
+        }
+    }
+
+    void timerCallback() override
+    {
+        if (learning < 0) return;
+        const int note = engine.learnedNote.exchange (-1);
+        if (note >= 0)
+        {
+            const int piece = learning;
+            learning = -1;
+            setTarget (piece, note);
+            strip.previewNote = note;
+        }
+    }
+};
+
 } // namespace cl

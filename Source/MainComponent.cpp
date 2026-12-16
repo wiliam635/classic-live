@@ -441,6 +441,17 @@ juce::PopupMenu MainComponent::toolsItems()
     return menu;
 }
 
+void MainComponent::showDrumMapDemo()
+{
+    auto& own = *engine.concert->arrangerStrips;
+    if (own.strips.size() > 1) showDrumMap (*own.strips[1], arrangerButton);
+}
+
+void MainComponent::showDrumMap (Strip& strip, juce::Component& anchorComp)
+{
+    showPanel (std::make_unique<DrumMapPanel> (engine, strip), anchorComp);
+}
+
 void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
 {
     showPanel (std::make_unique<StripPanel> (strip, *engine.concert), anchorComp);
@@ -1177,6 +1188,8 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     for (int t = 0; t < style::numTracks; ++t)
         arranger.addItem (U ("Faixa: ") + style::trackName (t), ! strip.isAudio, strip.arrangerTrack == t + 1, [s, t] { s->arrangerTrack = t + 1; });
     menu.addSubMenu (U ("Arranjador"), arranger);
+    if (strip.arrangerTrack == 1 || strip.arrangerTrack == 2)
+        menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
 
     if (strip.isAux)
     {

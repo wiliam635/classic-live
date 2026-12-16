@@ -369,6 +369,7 @@ int main (int argc, char** argv)
     a->playIn = 9;
     a->hearIn = 2;
     strip.colour = 0xff3f74f5;
+    strip.drumMap[38] = 60; strip.drumMap[36] = -1; strip.drumMapOn = true;
     {
         Snapshot snap;
         snap.name = "Chorus";
@@ -411,6 +412,7 @@ int main (int argc, char** argv)
         check (s.gainDb == -6.0f && s.transpose == 5, "ajustes do canal preservados");
         check (all[0]->playIn == 9 && all[0]->hearIn == 2 && all[0]->keyShift() == 5, "tom Play In / Hear In preservado");
         check (s.colour == 0xff3f74f5, "cor do canal preservada");
+        check (s.drumMapOn && s.drumMap[38] == 60 && s.drumMap[36] == -1 && s.drumMap[42] == 42, "mapa da bateria preservado");
         check (all[0]->snapshots.size() == 1 && all[0]->snapshots[0].name == "Chorus"
                    && all[0]->snapshots[0].channels[0].gainDb == -3.5f && all[0]->snapshots[0].channels[0].mute
                    && all[0]->snapshots[0].channels[0].bypass == std::vector<bool> { true, false }, "snapshots preservados");
@@ -566,6 +568,16 @@ int main (int argc, char** argv)
         run (arr, 4, one (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100)));
         check (rightHand->heldCount == 1 && solo->strips[0]->heldCount == 0, "tecla acima da divisão toca só no modo Arranjo");
         (void) low;
+        rightHand->drumMap[72] = 74; rightHand->drumMapOn = true;
+        run (arr, 4, one (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100)));
+        check (rightHand->held[0][72] == 75, "mapa da bateria troca a nota enviada ao VST");
+        rightHand->drumMap[72] = -1;
+        run (arr, 4, one (juce::MidiMessage::noteOff (1, 72)));
+        run (arr, 4, one (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 100)));
+        check (rightHand->held[0][72] == 0, "peça sem nota no mapa não toca");
+        rightHand->previewNote = 60;
+        run (arr, 2);
+        check (rightHand->previewHeld == 60, "testar uma nota chega ao canal");
         arr.panic();
         run (arr, 4);
         check (! arr.arranger.running(), "pânico para o estilo");
