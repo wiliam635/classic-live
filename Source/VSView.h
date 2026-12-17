@@ -28,6 +28,7 @@ class VSView : public juce::Component,
 {
 public:
     std::function<int()> outputCount = [] { return 2; };
+    std::function<void (juce::Component&)> onRollMenu;   // abre a lista de canais para o piano roll
 
     explicit VSView (Engine& e) : engine (e)
     {
@@ -53,6 +54,8 @@ public:
         button (halfButton, U ("÷2"), [this] { changeBeats (0); });
         button (doubleButton, U ("×2"), [this] { changeBeats (1); });
         button (detectButton, "Detectar BPM", [this] { changeBeats (2); });
+        button (rollButton, U ("Piano roll ▾"), [this] { if (onRollMenu) onRollMenu (rollButton); });
+        rollButton.setTooltip (U ("Escreve uma sequência de notas para um instrumento, em sincronia com a música (entra no próximo compasso)"));
         halfButton.setTooltip (U ("O BPM saiu o dobro do certo"));
         doubleButton.setTooltip (U ("O BPM saiu a metade do certo"));
         playButton.target = "play";
@@ -195,6 +198,8 @@ public:
         doubleButton.setBounds (transport.removeFromLeft (40));
         transport.removeFromLeft (8);
         detectButton.setBounds (transport.removeFromLeft (120));
+        transport.removeFromLeft (14);
+        rollButton.setBounds (transport.removeFromLeft (120));
         area.removeFromTop (22);
         auto top = area.removeFromTop (24);
         area.removeFromBottom (10);
@@ -732,7 +737,7 @@ private:
     juce::String message;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<stems::Job> job;
-    juce::TextButton halfButton, doubleButton, detectButton;
+    juce::TextButton halfButton, doubleButton, detectButton, rollButton;
     std::unique_ptr<beats::Job> beatJob;
     const Song* beatSong = nullptr;
     bool beatWanted = false, beatAsking = false, beatModelDeclined = false;

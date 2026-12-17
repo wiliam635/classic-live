@@ -5,7 +5,6 @@
 #include "Common.h"
 #include "Multitrack.h"
 #include "Sequencer.h"
-#include "Style.h"
 
 namespace cl
 {
@@ -44,9 +43,8 @@ struct Strip
     std::atomic<bool> useMod { true }, useBend { true };
     std::atomic<int> velCurve { 0 };       // 0 normal, 1 leve, 2 pesada, 3 fixa
     std::atomic<juce::uint32> colour { 0 };   // 0 = cor automática pela posição do canal
-    std::atomic<int> arrangerTrack { 0 };     // 0 = toca o que você toca; 1–8 = recebe só essa faixa do arranjador
 
-    // Mapa de bateria: nota que chega -> nota que o VST espera (-1 = não toca). Para faixas de bateria do arranjo.
+    // Mapa de bateria: nota que chega -> nota que o VST espera (-1 = não toca).
     std::array<std::atomic<signed char>, 128> drumMap {};
     std::atomic<bool> drumMapOn { false };
     std::atomic<int> previewNote { -1 };      // pedido da interface para ouvir uma nota
@@ -121,24 +119,14 @@ struct Concert
     std::unique_ptr<Patch> global = std::make_unique<Patch>();   // canais sempre ativos
     std::atomic<float> masterDb { 0.0f };
     std::unique_ptr<Patch> aux = std::make_unique<Patch>();      // um canal por send
-    std::unique_ptr<Patch> arrangerStrips = std::make_unique<Patch>();   // canais do modo Arranjo (só soam nele)
     std::vector<Mapping> mappings;
     std::vector<std::unique_ptr<Song>> songs;                    // modo VS
-
-    struct Arranger
-    {
-        juce::String stylePath, folder;   // estilo aberto e pasta de estilos
-        int split = 54;           // teclas abaixo disto (Fá#2) formam o acorde
-        bool sync = false;        // Sync Start: começa ao tocar o primeiro acorde
-        bool enabled = false;
-    } arranger;
 
     std::vector<Patch*> everyPatch() const
     {
         auto result = allPatches();
         result.push_back (global.get());
         result.push_back (aux.get());
-        result.push_back (arrangerStrips.get());
         return result;
     }
 
@@ -180,12 +168,6 @@ public:
     std::atomic<int> midiActivity { 0 };
     std::atomic<bool> learningNote { false };   // aprende a próxima nota tocada, sem tocar o som
     std::atomic<int> learnedNote { -1 };
-
-    // Arranjador: estilo tocado pelo acorde da mão esquerda; cada faixa vai para os canais marcados.
-    style::Player arranger;
-    std::atomic<bool> arrangerOn { false };
-    std::atomic<int> arrangerSplit { 54 };
-    template <typename F> void withArranger (F&& f) { const juce::ScopedLock sl (lock); f (arranger); }
 
     Patch* activePatch() const { return active.load(); }
     double sampleRate() const { return rate; }
@@ -268,9 +250,7 @@ private:
     std::atomic<bool> recording { false };
     std::array<std::atomic<float>, tunerSize> tunerRing {};
     std::atomic<int> tunerWrite { 0 };
-    juce::MidiBuffer chunkMidi, liveMidi, playedMidi;
-    std::array<juce::MidiBuffer, style::numTracks> arrangerMidi;
-    std::array<bool, 128> chordHeld {};
+    juce::MidiBuffer chunkMidi, liveMidi;
 
     // estado dos controladores, repassado ao patch recém-ativado
     std::array<int, 16> pedalValue {}, bendValue {}, modValue {};

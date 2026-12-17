@@ -21,17 +21,11 @@ inline juce::String targetName (const juce::String& t)
     if (t == "tuner")     return "Afinador";
     if (t == "panic")     return u ("Pânico");
     if (t == "lock")      return "Travar patch";
-    if (t == "arrStart")  return "Arranjo: Start/Stop";
-    if (t == "arrSync")   return "Arranjo: Sync Start";
-    if (t == "arrFill")   return "Arranjo: Fill";
-    if (t.startsWith ("arrIntro")) return "Arranjo: Intro " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
-    if (t.startsWith ("arrMain"))  return "Arranjo: Main " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
-    if (t.startsWith ("arrEnd"))   return "Arranjo: Ending " + juce::String::charToString ((juce::juce_wchar) ('A' + t.retainCharacters ("0123456789").getIntValue()));
     if (t.startsWith ("snap")) return "Snapshot " + number;
     if (t.startsWith ("aux")) return "Volume do auxiliar " + number;
 
     const auto where = t.startsWith ("vs") ? juce::String (" da faixa ") : t.startsWith ("g") ? juce::String (" do canal do concerto ")
-                     : t.startsWith ("x") ? juce::String (" do auxiliar ") : t.startsWith ("y") ? juce::String (" da faixa do arranjo ") : juce::String (" do canal ");
+                     : t.startsWith ("x") ? juce::String (" do auxiliar ") : juce::String (" do canal ");
     return (t.contains ("vol") ? "Volume" : t.contains ("pan") ? "Pan" : t.contains ("mute") ? "Mute" : "Solo") + where + number;
 }
 

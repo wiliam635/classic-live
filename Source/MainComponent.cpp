@@ -76,9 +76,6 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     menuButton.setTooltip (U ("Concerto, ferramentas e áudio"));
     button (stageButton, "Palco", [this] { setMode (0); });
     button (vsButton, "VS", [this] { setMode (1); });
-    button (arrangerButton, "Arranjo", [this] { setMode (2); });
-    arrangerButton.setClickingTogglesState (false);
-    arrangerButton.setTooltip (U ("Toca estilos de teclado arranjador: o acorde da mão esquerda comanda bateria, baixo e acordes nos seus VSTs"));
     stageButton.setToggleState (true, juce::dontSendNotification);
     button (clickButton, U ("▾"), [this] { clickMenu(); });
     clickButton.setTooltip (U ("Saída e volume do metrônomo"));
@@ -185,25 +182,9 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
             startAudio();
     }
 
-    arrangerBar = std::make_unique<ArrangerBar> (engine);
-    arrangerBar->onCreateChannels = [this] { createArrangerChannels(); };
-    arrangerBar->onMessage = [this] (const juce::String& text) { setStatus (text); };
-    arrangerBar->onStyleTempo = [this] (double tempo, int beats)
-    {
-        engine.bpm = tempo;
-        engine.beatsPerBar = beats;
-        bpmSlider.setValue (tempo, juce::dontSendNotification);
-        updateTopControls();
-    };
-    arrangerBar->onLoaded = [this] (const juce::File& f) { if (styleBrowser != nullptr) styleBrowser->setLoaded (f); };
-    addChildComponent (*arrangerBar);
-    styleBrowser = std::make_unique<StyleBrowser>();
-    styleBrowser->onPick = [this] (const juce::File& f) { arrangerBar->loadStyle (f); };
-    styleBrowser->onFolder = [this] (const juce::File& f) { engine.concert->arranger.folder = f.getFullPathName(); };
-    addChildComponent (*styleBrowser);
-
     vsView = std::make_unique<VSView> (engine);
     vsView->outputCount = [this] { return outputCount(); };
+    vsView->onRollMenu = [this] (juce::Component& anchor) { rollMenu (anchor); };
     addChildComponent (*vsView);
 
     newConcert();
@@ -265,28 +246,16 @@ void MainComponent::setVsMode (bool on) { setMode (on ? 1 : 0); }
 
 Patch* MainComponent::editTarget() const
 {
-    return arrangerMode ? engine.concert->arrangerStrips.get() : engine.activePatch();
+    return engine.activePatch();
 }
 
 void MainComponent::setMode (int mode)
 {
     closePanel();
-    const bool arranger = mode == 2;
-    if (arranger != arrangerMode)
-    {
-        arrangerMode = arranger;
-        engine.arrangerOn = arranger;
-        engine.concert->arranger.enabled = arranger;
-        if (! arranger) engine.withArranger ([] (style::Player& p) { p.stop(); });
-        engine.panic();                   // notas presas do modo anterior
-    }
     vsMode = mode == 1;
     stageButton.setToggleState (mode == 0, juce::dontSendNotification);
     vsButton.setToggleState (mode == 1, juce::dontSendNotification);
-    arrangerButton.setToggleState (arranger, juce::dontSendNotification);
     vsView->setVisible (vsMode);
-    arrangerBar->setVisible (arranger);
-    styleBrowser->setVisible (arranger);
     const bool stage = mode == 0;
     for (juce::Component* c : { (juce::Component*) &saveSnapshotButton, (juce::Component*) &patchList, (juce::Component*) &setButton,
                                 (juce::Component*) &prevButton, (juce::Component*) &nextButton, (juce::Component*) &plusButton,
@@ -294,7 +263,6 @@ void MainComponent::setMode (int mode)
         c->setVisible (stage);
     for (auto* b : snapshotButtons) b->setVisible (stage);
     if (vsMode) { vsView->refresh(); vsView->toFront (false); }
-    addInstrumentButton.setButtonText (arranger ? U ("+ Instrumento (mão direita)") : U ("+ Instrumento"));
     resized();
     grabKeyboardFocus();
 }
@@ -338,14 +306,6 @@ void MainComponent::newDemoConcert()
     patch.snapshot = 0;
     concert->sets.push_back (std::move (set));
     install (std::move (concert), 1, 142.0);
-}
-
-void MainComponent::showArranger (const juce::File& styleFile)
-{
-    arrangerBar->loadStyle (styleFile);
-    setMode (2);
-    createArrangerChannels();
-    engine.withArranger ([] (style::Player& p) { p.setChord ({ 7, style::ChordType::major }); });
 }
 
 bool MainComponent::vsReady() const { return vsView->waveformsReady(); }
@@ -441,21 +401,39 @@ juce::PopupMenu MainComponent::toolsItems()
     return menu;
 }
 
-void MainComponent::showDrumMapDemo()
-{
-    auto& own = *engine.concert->arrangerStrips;
-    if (own.strips.size() > 1) showDrumMap (*own.strips[1], arrangerButton);
-}
-
 void MainComponent::showDrumMap (Strip& strip, juce::Component& anchorComp)
 {
     showPanel (std::make_unique<DrumMapPanel> (engine, strip), anchorComp);
 }
 
+// Lista os canais de instrumento (do patch ativo e do concerto) para abrir o piano roll, também no modo VS.
+void MainComponent::rollMenu (juce::Component& anchorComp)
+{
+    juce::PopupMenu menu;
+    juce::Component::SafePointer<MainComponent> safe (this);
+    int count = 0;
+    auto add = [&] (Patch* patch, const juce::String& prefix)
+    {
+        if (patch == nullptr) return;
+        for (auto& strip : patch->strips)
+            if (! strip->isAudio && ! strip->isAux)
+            {
+                Strip* raw = strip.get();
+                menu.addItem (prefix + raw->name + (raw->seq.running.load() ? U ("  (tocando)") : juce::String()),
+                              [safe, raw] { if (safe != nullptr) safe->showRoll (*raw); });
+                ++count;
+            }
+    };
+    add (engine.activePatch(), {});
+    add (engine.concert->global.get(), U ("Concerto: "));
+    if (count == 0) menu.addItem (U ("Crie um canal de instrumento no modo Palco"), false, false, [] {});
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
+}
+
 void MainComponent::showRoll (Strip& strip)
 {
     rollWindow.reset();
-    showTool (rollWindow, U ("Piano roll de bateria: ") + strip.name, new DrumRollPanel (engine, strip));
+    showTool (rollWindow, U ("Piano roll: ") + strip.name, new DrumRollPanel (engine, strip));
 }
 
 void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
@@ -594,13 +572,9 @@ void MainComponent::install (std::unique_ptr<Concert> concert, int index, double
     engine.bpm = bpm;
     bpmSlider.setValue (bpm, juce::dontSendNotification);
     masterSlider.setValue (engine.concert->masterDb, juce::dontSendNotification);
-    const bool arrangerWanted = engine.concert->arranger.enabled;
-    arrangerBar->concertChanged();
-    styleBrowser->setFolder (juce::File (engine.concert->arranger.folder));
-    styleBrowser->setLoaded (juce::File (engine.concert->arranger.stylePath));
     engine.bpm = bpm;                    // o andamento do concerto vale mais que o do estilo
     bpmSlider.setValue (bpm, juce::dontSendNotification);
-    setMode (arrangerWanted ? 2 : 0);
+    setMode (0);
 
     auto all = engine.concert->allPatches();
     if (! all.empty())
@@ -703,13 +677,7 @@ void MainComponent::rebuildMixer()
 {
     const auto scroll = mixerView.getViewPosition();
     strips.clear();
-    if (arrangerMode)
-    {
-        auto& own = *engine.concert->arrangerStrips;
-        for (int i = 0; i < (int) own.strips.size(); ++i)
-            strips.add (new StripView (*this, own, i, true, 'y'));
-    }
-    else if (auto* patch = engine.activePatch())
+    if (auto* patch = engine.activePatch())
         for (int i = 0; i < (int) patch->strips.size(); ++i)
             strips.add (new StripView (*this, *patch, i, false));
     auto& global = *engine.concert->global;
@@ -1174,7 +1142,6 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
         menu.addSubMenu (U ("Entrada de áudio"), inputs);
     }
 
-    const bool ownStrip = p == engine.concert->arrangerStrips.get();
     menu.addSeparator();
 
     juce::PopupMenu tints;
@@ -1188,19 +1155,12 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     }
     menu.addSubMenu (U ("Cor do canal"), tints);
 
-    juce::PopupMenu arranger;
-    arranger.addItem (U ("Toca o que eu toco"), true, strip.arrangerTrack == 0, [s] { s->arrangerTrack = 0; });
-    for (int t = 0; t < style::numTracks; ++t)
-        arranger.addItem (U ("Faixa: ") + style::trackName (t), ! strip.isAudio, strip.arrangerTrack == t + 1, [s, t] { s->arrangerTrack = t + 1; });
-    menu.addSubMenu (U ("Arranjador"), arranger);
-    if (strip.arrangerTrack == 1 || strip.arrangerTrack == 2)
-        menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
-
     if (! strip.isAux && ! strip.isAudio)
     {
         menu.addItem (strip.arpSettings.on ? U ("Arpejador… (ligado)") : U ("Arpejador…"),
                       [this, s, anchorComp = &anchorComp] { showPanel (std::make_unique<ArpPanel> (*s), *anchorComp); });
-        menu.addItem (U ("Piano roll de bateria…"), [this, s] { showRoll (*s); });
+        menu.addItem (U ("Piano roll…"), [this, s] { showRoll (*s); });
+        menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
     }
 
     if (strip.isAux)
@@ -1246,7 +1206,6 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     menu.addSeparator();
 
     const bool isGlobal = p == engine.concert->global.get();
-    if (! ownStrip)
     menu.addItem (isGlobal ? U ("Canal do concerto (sempre ativo)") : U ("Tornar canal do concerto (sempre ativo)"),
                   ! isGlobal, isGlobal, [this, p, stripIndex]
     {
@@ -1339,7 +1298,6 @@ void MainComponent::applyController (int cc, int value)
         const int i = t.retainCharacters ("0123456789").getIntValue();
 
         if (t.startsWith ("snap")) { if (rising) recallSnapshot (i); continue; }
-        if (t.startsWith ("arr")) { if (rising) arrangerBar->trigger (t); continue; }
         if (t == "lock") { if (rising) { engine.patchLock = ! engine.patchLock; updateTopControls(); } continue; }
 
         if (t.startsWith ("vs"))   // faixas e transporte do modo VS
@@ -1356,10 +1314,9 @@ void MainComponent::applyController (int cc, int value)
 
         // canais: do patch ativo, "g" = do concerto, "x" = auxiliares ("auxN" é o volume do auxiliar)
         const bool isAux = t.startsWith ("aux") || t.startsWith ("x");
-        auto* patch = t.startsWith ("g") ? engine.concert->global.get() : t.startsWith ("y") ? engine.concert->arrangerStrips.get()
-                    : isAux ? engine.concert->aux.get() : engine.activePatch();
+        auto* patch = t.startsWith ("g") ? engine.concert->global.get() : isAux ? engine.concert->aux.get() : engine.activePatch();
         Strip* strip = patch != nullptr && i < (int) patch->strips.size() ? patch->strips[(size_t) i].get() : nullptr;
-        const auto what = t.startsWith ("g") || t.startsWith ("x") || t.startsWith ("y") ? t.substring (1) : t;
+        const auto what = t.startsWith ("g") || t.startsWith ("x") ? t.substring (1) : t;
 
         if (what.startsWith ("vol") || what.startsWith ("aux")) { if (strip != nullptr) strip->gainDb = db; }
         else if (what.startsWith ("pan") && t != "panic")  { if (strip != nullptr) strip->pan = amount * 2.0f - 1.0f; }
@@ -1421,27 +1378,6 @@ juce::PopupMenu MainComponent::fileItems()
     menu.addItem ("Salvar", [this] { save (false); });
     menu.addItem (U ("Salvar como…"), [this] { save (true); });
     return menu;
-}
-
-// Um canal do concerto para cada faixa do estilo; o VST de cada um você escolhe em "+ instrumento".
-void MainComponent::createArrangerChannels()
-{
-    auto& global = *engine.concert->arrangerStrips;
-    std::array<bool, style::numTracks> exists {};
-    for (auto& s : global.strips)
-        if (s->arrangerTrack > 0 && s->arrangerTrack <= style::numTracks) exists[(size_t) s->arrangerTrack - 1] = true;
-    modify ([this, &global, &exists]
-    {
-        for (int t = 0; t < style::numTracks; ++t)
-        {
-            if (exists[(size_t) t]) continue;
-            auto strip = std::make_unique<Strip>();
-            strip->name = style::trackName (t);
-            strip->arrangerTrack = t + 1;
-            engine.addStrip (global, std::move (strip));
-        }
-    });
-    setStatus (U ("Faixas do estilo criadas. Escolha o VST de cada uma em \"+ instrumento\"."));
 }
 
 void MainComponent::mainMenu()
@@ -1960,12 +1896,12 @@ void MainComponent::paint (juce::Graphics& g)
     g.drawText ("LIVE", 14, 28, 100, 22, juce::Justification::left);
 
     // visor do patch atual
-    auto d = arrangerMode ? juce::Rectangle<int>() : displayArea;
+    auto d = displayArea;
     g.setColour (colours::display);
-    if (! arrangerMode) g.fillRoundedRectangle (d.toFloat(), 9.0f);
-    auto* shown = arrangerMode ? nullptr : engine.activePatch();
+    g.fillRoundedRectangle (d.toFloat(), 9.0f);
+    auto* shown = engine.activePatch();
     g.setColour (shown != nullptr && shown->colour != 0 ? juce::Colour (shown->colour) : colours::line);
-    if (! arrangerMode) g.drawRoundedRectangle (d.toFloat(), 9.0f, shown != nullptr && shown->colour != 0 ? 2.5f : 1.0f);
+    g.drawRoundedRectangle (d.toFloat(), 9.0f, shown != nullptr && shown->colour != 0 ? 2.5f : 1.0f);
     if (shown != nullptr)
     {
         g.setColour (colours::dim);
@@ -1979,12 +1915,10 @@ void MainComponent::paint (juce::Graphics& g)
     auto* set = setOf (patch);
     g.setColour (colours::dim);
     g.setFont (font (13.0f));
-    if (! arrangerMode)
     g.drawText (engine.concert->name + (set != nullptr ? U ("  ›  ") + set->name : juce::String()),
                 header.removeFromTop (20), juce::Justification::left);
     g.setColour (colours::text);
     g.setFont (font (38.0f, true));
-    if (! arrangerMode)
     g.drawText (patch != nullptr ? U ("") + juce::String (activeIndex() + 1) + "   " + patch->name : juce::String(),
                 header, juce::Justification::centredLeft);
 
@@ -1996,7 +1930,7 @@ void MainComponent::paint (juce::Graphics& g)
     g.drawText ("GERAL", masterSlider.getX(), 2, 60, 11, juce::Justification::left);
     drawMeter (g, meterArea.toFloat(), engine.masterPeak, false);
 
-    if (! vsMode && ! arrangerMode)
+    if (! vsMode)
     {
         g.setColour (colours::dim);
         g.setFont (font (10.5f, true));
@@ -2047,8 +1981,7 @@ void MainComponent::resized()
     };
     place (menuButton, 40, 10);
     place (stageButton, 62, 0);
-    place (vsButton, 48, 6);
-    place (arrangerButton, 66, 10);
+    place (vsButton, 48, 10);
     const auto keyRow = [&top] { return top.withTrimmedTop (7).withTrimmedBottom (0); };
     playInButton.setBounds (keyRow().removeFromLeft (50));
     top.removeFromLeft (54);
@@ -2071,7 +2004,6 @@ void MainComponent::resized()
     statusArea = area.removeFromBottom (24);
     sidebarArea = area.removeFromLeft (sidebarWidth);
     auto side = sidebarArea.reduced (8);
-    styleBrowser->setBounds (side);
     setButton.setBounds (side.removeFromTop (30));
     side.removeFromTop (6);
     auto buttons = side.removeFromBottom (30);
@@ -2082,8 +2014,8 @@ void MainComponent::resized()
     patchList.setBounds (side);
 
     area.reduce (10, 10);
-    displayArea = arrangerMode ? juce::Rectangle<int>() : area.removeFromTop (displayHeight);
-    if (! arrangerMode) area.removeFromTop (8);
+    displayArea = area.removeFromTop (displayHeight);
+    area.removeFromTop (8);
 
     settingsButton.setBounds (displayArea.getRight() - 146, displayArea.getY() + 10, 134, 26);
     playButton.setBounds (displayArea.getRight() - 252, displayArea.getY() + 10, 100, 26);
@@ -2093,20 +2025,10 @@ void MainComponent::resized()
     addRow.removeFromLeft (6);
     addAuxButton.setBounds (addRow.removeFromLeft (110));
     area.removeFromBottom (6);
-    if (arrangerBar->isVisible())
-    {
-        arrangerBar->setBounds (area.removeFromTop (92));
-        area.removeFromTop (8);
-    }
-    if (arrangerMode)
-        rangesArea = snapshotArea = {};
-    else
-    {
-        rangesArea = area.removeFromBottom (92);
-        area.removeFromBottom (4);
-        snapshotArea = area.removeFromBottom (36);
-        area.removeFromBottom (4);
-    }
+    rangesArea = area.removeFromBottom (92);
+    area.removeFromBottom (4);
+    snapshotArea = area.removeFromBottom (36);
+    area.removeFromBottom (4);
     mixerView.setBounds (area);
     layoutSnapshots();
 

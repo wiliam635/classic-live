@@ -250,6 +250,7 @@ constexpr int seqPpq = 480;      // resolução das posições guardadas (ticks 
 struct DrumHit
 {
     int tick = 0, note = 36, velocity = 100;
+    int length = 0;          // ticks; 0 = golpe curto (bateria)
     bool operator== (const DrumHit& o) const { return tick == o.tick && note == o.note; }
 };
 
@@ -257,6 +258,7 @@ class DrumSequencer
 {
 public:
     std::atomic<bool> running { false };
+    std::atomic<bool> noteMode { false };       // tela: false = peças de bateria, true = notas com duração
     std::atomic<int> bars { 2 }, beatsPerBar { 4 };
     std::atomic<float> playBeat { -1.0f };      // posição dentro do padrão, em tempos (para a tela); -1 = parado
 
@@ -267,8 +269,9 @@ public:
     double lengthBeats() const { return (double) bars.load() * beatsPerBar.load(); }
     bool active() const { return wasRunning || pendingCount > 0; }
 
-    // Gera as notas do bloco em `out` (canal `channel`). Começa no próximo compasso do metrônomo.
-    void process (juce::MidiBuffer& out, int n, double beatStart, double bps, int channel)
+    // Gera as notas do bloco em `out` (canal `channel`). Começa no próximo compasso do metrônomo
+    // ou, com a música do modo VS tocando (`song`), no próximo compasso da música.
+    void process (juce::MidiBuffer& out, int n, double beatStart, double bps, int channel, bool song = false)
     {
         const double b1 = beatStart + n * bps;
         if (! running.load())
@@ -285,6 +288,16 @@ public:
         }
         const double perBar = (double) juce::jmax (1, beatsPerBar.load());
         const double length = juce::jmax (1.0, lengthBeats());
+        // a música pulou (voltar ao início, tocar de novo) ou a referência de tempo mudou: entra de novo num compasso
+        if (wasRunning && (song != inSong || std::abs (beatStart - expectedStart) > 0.75))
+        {
+            for (int i = 0; i < pendingCount; ++i)
+                out.addEvent (juce::MidiMessage::noteOff (pending[(size_t) i].channel, pending[(size_t) i].note), 0);
+            pendingCount = 0;
+            wasRunning = false;
+        }
+        inSong = song;
+        expectedStart = b1;
         if (! wasRunning)
         {
             startBeat = std::ceil (beatStart / perBar - 1e-9) * perBar;
@@ -326,7 +339,7 @@ public:
                     }
                 out.addEvent (juce::MidiMessage::noteOn (channel, hit.note, (juce::uint8) juce::jlimit (1, 127, hit.velocity)), at);
                 if (pendingCount < (int) pending.size())
-                    pending[(size_t) pendingCount++] = { hit.note, channel, startBeat + t + 0.125 };
+                    pending[(size_t) pendingCount++] = { hit.note, channel, startBeat + t + (hit.length > 0 ? juce::jmax (0.02, (double) hit.length / seqPpq) : 0.125) };
             }
     }
 
@@ -337,8 +350,8 @@ private:
     std::vector<DrumHit> hits;
     std::array<Pending, 128> pending {};
     int pendingCount = 0;
-    bool wasRunning = false;
-    double startBeat = 0.0;
+    bool wasRunning = false, inSong = false;
+    double startBeat = 0.0, expectedStart = 0.0;
 };
 
 // Modelos de partida para o piano roll (16 passos por compasso de 4 tempos; notas General MIDI).

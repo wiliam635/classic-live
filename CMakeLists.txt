@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "")
-project(ClassicLive VERSION 1.9.0 LANGUAGES C CXX)
+project(ClassicLive VERSION 1.9.1 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJC OBJCXX)
 endif()
@@ -76,7 +76,7 @@ juce_add_gui_app(ClassicLive
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "O Classic Live usa a entrada de áudio para tocar instrumentos e microfones com efeitos.")
 
-set(CLASSIC_SOURCES Source/Engine.cpp Source/Host.cpp Source/Stems.cpp Source/BeatThis.cpp Source/Style.cpp)
+set(CLASSIC_SOURCES Source/Engine.cpp Source/Host.cpp Source/Stems.cpp Source/BeatThis.cpp)
 set(CLASSIC_DEFINITIONS
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=1

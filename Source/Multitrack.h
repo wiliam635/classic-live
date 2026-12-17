@@ -148,6 +148,17 @@ public:
         return juce::jlimit (0, n - 1, (int) ((*at - start) * deviceRate));
     }
 
+    // Thread de áudio: posição em batidas (fracionária) da música em `seconds`; -1 se não há batidas.
+    double beatsAt (double seconds) const
+    {
+        const juce::ScopedTryLock sl (lock);
+        if (! sl.isLocked() || beats.size() < 2) return -1.0;
+        const auto at = std::upper_bound (beats.begin(), beats.end(), seconds);
+        const int next = juce::jlimit (1, (int) beats.size() - 1, (int) (at - beats.begin()));
+        const double a = beats[(size_t) next - 1], b = beats[(size_t) next];
+        return (double) (next - 1) + (seconds - a) / juce::jmax (1.0e-6, b - a);
+    }
+
     // Há batidas e a música está tocando: o metrônomo segue a música.
     bool followsBeats() const
     {

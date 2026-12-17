@@ -185,7 +185,6 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
     e->setAttribute ("solo", s.solo.load());
     e->setAttribute ("sustain", s.sustain.load());
     e->setAttribute ("channel", s.midiChannel.load());
-    e->setAttribute ("arr", s.arrangerTrack.load());
     if (s.drumMapOn)
     {
         juce::StringArray changes;
@@ -210,8 +209,9 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
         auto* q = e->createNewChildElement ("drumseq");
         q->setAttribute ("bars", s.seq.bars.load());
         q->setAttribute ("beats", s.seq.beatsPerBar.load());
+        q->setAttribute ("notes", s.seq.noteMode.load());
         juce::StringArray list;
-        for (auto& h : hits) list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity));
+        for (auto& h : hits) list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity) + ":" + juce::String (h.length));
         q->setAttribute ("hits", list.joinIntoString (","));
     }
     e->setAttribute ("keyLow", s.keyLow.load());
@@ -287,14 +287,6 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     root->setAttribute ("active", activeIndex);
     root->setAttribute ("bpm", bpm);
     root->setAttribute ("master", (double) c.masterDb.load());
-    {
-        auto* a = root->createNewChildElement ("arranger");
-        a->setAttribute ("style", c.arranger.stylePath);
-        a->setAttribute ("folder", c.arranger.folder);
-        a->setAttribute ("split", c.arranger.split);
-        a->setAttribute ("sync", c.arranger.sync);
-        a->setAttribute ("on", c.arranger.enabled);
-    }
     for (auto& entry : c.mappings)
     {
         auto* m = root->createNewChildElement ("cc");
@@ -327,7 +319,6 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     }
     auto* global = root->createNewChildElement ("global");
     global->addChildElement (patchToXml (*c.global).release());
-    root->createNewChildElement ("arrangerstrips")->addChildElement (patchToXml (*c.arrangerStrips).release());
     for (auto& set : c.sets)
     {
         auto* s = root->createNewChildElement ("set");
@@ -409,7 +400,6 @@ struct Loader : std::enable_shared_from_this<Loader>
             s->solo = x->getBoolAttribute ("solo");
             s->sustain = x->getBoolAttribute ("sustain", true);
             s->midiChannel = x->getIntAttribute ("channel");
-            s->arrangerTrack = x->getIntAttribute ("arr");
             if (x->hasAttribute ("drummap"))
             {
                 for (auto& pair : juce::StringArray::fromTokens (x->getStringAttribute ("drummap"), ",", {}))
@@ -435,12 +425,14 @@ struct Loader : std::enable_shared_from_this<Loader>
             {
                 s->seq.bars = juce::jlimit (1, 16, q->getIntAttribute ("bars", 2));
                 s->seq.beatsPerBar = juce::jlimit (1, 12, q->getIntAttribute ("beats", 4));
+                s->seq.noteMode = q->getBoolAttribute ("notes");
                 std::vector<DrumHit> hits;
                 for (auto& item : juce::StringArray::fromTokens (q->getStringAttribute ("hits"), ",", {}))
                 {
                     auto f = juce::StringArray::fromTokens (item, ":", {});
-                    if (f.size() == 3)
-                        hits.push_back ({ juce::jmax (0, f[0].getIntValue()), juce::jlimit (0, 127, f[1].getIntValue()), juce::jlimit (1, 127, f[2].getIntValue()) });
+                    if (f.size() >= 3)
+                        hits.push_back ({ juce::jmax (0, f[0].getIntValue()), juce::jlimit (0, 127, f[1].getIntValue()), juce::jlimit (1, 127, f[2].getIntValue()),
+                                          f.size() > 3 ? juce::jmax (0, f[3].getIntValue()) : 0 });
                 }
                 s->seq.edit ([&hits] (std::vector<DrumHit>& h) { h = std::move (hits); });
             }
@@ -513,14 +505,6 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     auto& c = *loader->concert;
     c.name = xml->getStringAttribute ("name", c.name);
     c.masterDb = (float) xml->getDoubleAttribute ("master");
-    if (auto* a = xml->getChildByName ("arranger"))
-    {
-        c.arranger.stylePath = a->getStringAttribute ("style");
-        c.arranger.folder = a->getStringAttribute ("folder");
-        c.arranger.split = a->getIntAttribute ("split", 54);
-        c.arranger.sync = a->getBoolAttribute ("sync");
-        c.arranger.enabled = a->getBoolAttribute ("on");
-    }
     loader->activeIndex = xml->getIntAttribute ("active");
     loader->bpm = xml->getDoubleAttribute ("bpm", 120.0);
     for (auto* m : xml->getChildWithTagNameIterator ("cc"))
@@ -548,9 +532,6 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     if (auto* a = xml->getChildByName ("aux"))
         if (auto* p = a->getChildByName ("patch"))
             c.aux = loader->readPatch (*p);
-    if (auto* g = xml->getChildByName ("arrangerstrips"))
-        if (auto* p = g->getChildByName ("patch"))
-            c.arrangerStrips = loader->readPatch (*p);
     if (auto* g = xml->getChildByName ("global"))
         if (auto* p = g->getChildByName ("patch"))
             c.global = loader->readPatch (*p);

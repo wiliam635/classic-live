@@ -2,7 +2,6 @@
 #include "Host.h"
 #include "Theme.h"
 #include "Midi.h"
-#include "ArrangerBar.h"
 
 namespace cl
 {
@@ -30,16 +29,15 @@ public:
     void openFile (const juce::File&);
     void requestQuit (std::function<void()> quit);
     void newDemoConcert();
-    void showArranger (const juce::File& styleFile);
     void showVsDemo();
     bool vsReady() const;   // ondas carregadas (captura de tela)     // usado só pelas capturas
     void showMidiMenu (juce::Component& control, const juce::String& target) override;
 
     // usados pelas vistas
     int outputCount() const;
-    void showDrumMapDemo();
     void showDrumMap (Strip&, juce::Component& anchor);
     void showRoll (Strip&);
+    void rollMenu (juce::Component& anchor);
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
     void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);
@@ -91,9 +89,8 @@ private:
     juce::PopupMenu midiItems (const juce::String& target);
     juce::PopupMenu toolsItems();
     void mainMenu();
-    void setMode (int mode);          // 0 palco, 1 VS, 2 arranjo
+    void setMode (int mode);          // 0 palco, 1 VS
     Patch* editTarget() const;        // onde os botões "+ instrumento" acrescentam canais
-    void createArrangerChannels();
     void keyMenu (bool play);
     void beatsMenu();
     void setMenu();
@@ -139,16 +136,14 @@ private:
     std::vector<Row> rows;
     std::array<int, 128> lastController {};
     juce::Array<double> taps;
-    bool loading = false, vsMode = false, arrangerMode = false, refreshingList = false;
+    bool loading = false, vsMode = false, refreshingList = false;
     juce::String loadingText;
 
-    juce::TextButton arrangerButton, menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
+    juce::TextButton menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
                      playInButton, hearInButton, beatsButton, setButton, prevButton, nextButton, plusButton,
                      saveSnapshotButton, addInstrumentButton;
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
     juce::OwnedArray<juce::TextButton> snapshotButtons;
-    std::unique_ptr<ArrangerBar> arrangerBar;
-    std::unique_ptr<StyleBrowser> styleBrowser;
     juce::Slider bpmSlider;
     Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;

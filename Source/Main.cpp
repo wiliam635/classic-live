@@ -4,7 +4,6 @@
 #include "PianoRoll.h"
 #include "Stems.h"
 #include "Beats.h"
-#include "Style.h"
 #include <iostream>
 
 namespace cl
@@ -59,56 +58,6 @@ public:
            #endif
             setApplicationReturnValue (stems::runChild (juce::File (args[at + 1]), juce::File (args[at + 2]),
                                                         juce::File (args[at + 3])) ? 0 : 1);
-            quit();
-            return;
-        }
-
-        if (const int at = args.indexOf ("--style"); at >= 0 && at + 1 < args.size())   // diagnóstico: lê estilos (arquivos ou pasta)
-        {
-            juce::Array<juce::File> files;
-            const juce::File given (args[at + 1]);
-            if (given.isDirectory()) files = given.findChildFiles (juce::File::findFiles, true, "*.sty;*.prs;*.sst;*.bcs;*.fps;*.ace");
-            else files.add (given);
-            int bad = 0, total = 0;
-            for (auto& f : files)
-            {
-                if (f.getFileName().startsWith ("._")) continue;
-                ++total;
-                juce::String error;
-                auto st = style::load (f, error);
-                if (st == nullptr) { ++bad; std::cout << "ERRO " << f.getFileName() << ": " << error << "\n"; continue; }
-                if (files.size() == 1)
-                {
-                    std::cout << st->name << "  ppq " << st->ppq << "  " << st->tempo << " bpm\n";
-                    if (const auto* a = st->find ("Main A"))
-                        for (auto chord : { style::Chord { 0, style::ChordType::major }, style::Chord { 7, style::ChordType::minor }, style::Chord { 4, style::ChordType::dom7 } })
-                        {
-                            std::cout << "  Main A em " << style::chordName (chord) << ":";
-                            for (int t = 2; t < 8; ++t)
-                            {
-                                int lo = 999, hi = -1;
-                                for (auto& n : a->notes)
-                                    if (a->rules[(size_t) n.source].track == t)
-                                    {
-                                        const int pitch = style::transpose (n.note, chord, a->rules[(size_t) n.source]);
-                                        lo = juce::jmin (lo, pitch); hi = juce::jmax (hi, pitch);
-                                    }
-                                if (hi >= 0) std::cout << " " << style::trackName (t) << " " << lo << "-" << hi;
-                            }
-                            std::cout << "\n";
-                        }
-                    for (auto& sec : st->sections)
-                    {
-                        std::cout << "  " << sec.name << "  " << sec.length / (double) sec.barTicks (st->ppq) << " compassos  " << sec.beats << "/" << sec.unit << "  " << sec.notes.size() << " notas  faixas:";
-                        std::array<int, 8> perTrack {};
-                        for (auto& n : sec.notes) if (sec.rules[(size_t) n.source].track >= 0) ++perTrack[(size_t) sec.rules[(size_t) n.source].track];
-                        for (int t = 0; t < 8; ++t) if (perTrack[(size_t) t] > 0) std::cout << " " << style::trackName (t) << "=" << perTrack[(size_t) t];
-                        std::cout << "\n";
-                    }
-                }
-            }
-            std::cout << total << " estilos, " << bad << " com erro\n";
-            setApplicationReturnValue (bad == 0 ? 0 : 1);
             quit();
             return;
         }
@@ -186,6 +135,22 @@ public:
                     if (out != nullptr)
                         juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), *out);
                 };
+                Strip keys;
+                keys.name = "Piano";
+                keys.seq.noteMode = true;
+                keys.seq.bars = 2;
+                keys.seq.edit ([] (std::vector<DrumHit>& h)
+                {
+                    for (int bar = 0; bar < 2; ++bar)
+                        for (int n : { bar == 0 ? 60 : 62, bar == 0 ? 64 : 65, bar == 0 ? 67 : 69 })
+                            h.push_back ({ bar * 1920, n, 96, 1800 });
+                    h.push_back ({ 0, 48, 110, 960 });
+                    h.push_back ({ 960, 55, 100, 960 });
+                    h.push_back ({ 1920, 50, 110, 960 });
+                    h.push_back ({ 2880, 57, 100, 960 });
+                });
+                DrumRollPanel notes (engine, keys);
+                write (notes, "piano-roll-notas.png");
                 write (roll, "piano-roll.png");
                 write (arp, "arpejador.png");
             }
@@ -200,8 +165,6 @@ public:
             MainComponent view (false);
             view.setSize (1280, 800);
             if (args.contains ("--demo")) view.newDemoConcert();
-            if (const int e = args.indexOf ("--estilo"); e >= 0 && e + 1 < args.size()) view.showArranger (juce::File (args[e + 1]));
-            if (args.contains ("--bateria")) view.showDrumMapDemo();
             if (args.contains ("--vs"))
             {
                 view.showVsDemo();

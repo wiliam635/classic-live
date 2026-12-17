@@ -387,42 +387,6 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         }
     };
 
-    // Arranjador: as teclas abaixo do ponto de divisão viram acorde e não tocam; o resto segue normal.
-    const juce::MidiBuffer* played = &midi;
-    for (auto& buffer : arrangerMidi) buffer.clear();
-    if (doPanic) arranger.stop();
-    if (arrangerOn)
-    {
-        playedMidi.clear();
-        const int split = arrangerSplit;
-        bool changed = false, pressed = false;
-        for (const auto meta : midi)
-        {
-            const auto m = meta.getMessage();
-            if ((m.isNoteOn() || m.isNoteOff()) && m.getNoteNumber() < split)
-            {
-                const bool down = m.isNoteOn();
-                if (chordHeld[(size_t) m.getNoteNumber()] != down) changed = true;
-                chordHeld[(size_t) m.getNoteNumber()] = down;
-                pressed = pressed || down;
-            }
-            else
-                playedMidi.addEvent (m, meta.samplePosition);
-        }
-        if (changed)
-        {
-            style::Chord chord;
-            if (style::recognise (chordHeld, chord))
-            {
-                if (auto* patch = active.load()) chord.root = ((chord.root + patch->keyShift()) % 12 + 12) % 12;
-                arranger.setChord (chord);
-            }
-            if (pressed) arranger.chordPressed();
-        }
-        played = &playedMidi;
-    }
-    if (arrangerOn) arranger.process (arrangerMidi, n, rate, bpm.load());
-
     auto* current = active.load();
     if (doPanic)
     {
@@ -430,21 +394,17 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
         for (auto& r : ringing)
             if (r != nullptr) { silence (*r); r = nullptr; }
         silence (*concert->global);
-        silence (*concert->arrangerStrips);
     }
 
-    // No modo Arranjo só tocam os canais do arranjo e os do concerto; no modo Palco, o patch.
-    if (arrangerOn)
-        processPatch (*concert->arrangerStrips, Mode::global, input, numIn, offset, n, *played);
-    else if (current != nullptr)
-        processPatch (*current, Mode::active, input, numIn, offset, n, *played);
-    processPatch (*concert->global, Mode::global, input, numIn, offset, n, *played);
+    if (current != nullptr)
+        processPatch (*current, Mode::active, input, numIn, offset, n, midi);
+    processPatch (*concert->global, Mode::global, input, numIn, offset, n, midi);
     sendControllerState = false;
 
     for (auto& r : ringing)
     {
         if (r == nullptr) continue;
-        const float peak = processPatch (*r, Mode::ringing, input, numIn, offset, n, *played);
+        const float peak = processPatch (*r, Mode::ringing, input, numIn, offset, n, midi);
         if (r->cutting)
         {
             r->cutting = false;
@@ -562,7 +522,7 @@ void Engine::releaseAll (Strip& strip, juce::MidiBuffer& out)
 void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out, bool skipRange)
 {
     out.clear();
-    const int wanted = strip.arrangerTrack > 0 ? 0 : strip.midiChannel.load();
+    const int wanted = strip.midiChannel.load();
 
     if (mode != Mode::ringing && sendControllerState)
         for (int c = 0; c < 16; ++c)
@@ -694,20 +654,26 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
     for (auto& strip : patch.strips)
         anySolo = anySolo || strip->solo;
 
+    // Grade de tempo do arpejador e do piano roll: a música do modo VS, quando toca com batidas; senão o metrônomo.
+    double gridStart = beatPosition, gridPerSample = bpm.load() / 60.0 / rate;
+    bool gridSong = false;
+    if (multitrack.followsBeats())
+    {
+        const double seconds = multitrack.getPosition();
+        const double a = multitrack.beatsAt (seconds), b = multitrack.beatsAt (seconds + n / rate);
+        if (a >= 0.0 && b > a) { gridStart = a; gridPerSample = (b - a) / n; gridSong = true; }
+    }
+
     float patchPeak = 0.0f;
     for (auto& stripPtr : patch.strips)
     {
         auto& strip = *stripPtr;
-        const int track = strip.arrangerTrack;
-        if (track > 0 && track <= style::numTracks)
-            routeMidi (strip, mode, 0, arrangerMidi[(size_t) track - 1], strip.midi);
-        else
         {
             const int shift = mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift();
             const bool arpWanted = strip.arpSettings.on && mode != Mode::ringing && ! patch.cutting;
             if (arpWanted || strip.arp.busy())
             {
-                strip.arp.process (midi, strip.arpMidi, n, beatPosition, bpm.load() / 60.0 / rate, arpWanted, strip.arpSettings,
+                strip.arp.process (midi, strip.arpMidi, n, gridStart, gridPerSample, arpWanted, strip.arpSettings,
                                    strip.keyLow, strip.keyHigh, strip.velLow, strip.velHigh, strip.midiChannel.load());
                 routeMidi (strip, mode, shift, strip.arpMidi, strip.midi, arpWanted);
             }
@@ -717,7 +683,7 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
         if (mode != Mode::ringing && ! patch.cutting && (strip.seq.running.load() || strip.seq.active()))
         {
             strip.seqMidi.clear();
-            strip.seq.process (strip.seqMidi, n, beatPosition, bpm.load() / 60.0 / rate, juce::jmax (1, strip.midiChannel.load()));
+            strip.seq.process (strip.seqMidi, n, gridStart, gridPerSample, juce::jmax (1, strip.midiChannel.load()), gridSong);
             if (! strip.seqMidi.isEmpty())
             {
                 routeMidi (strip, mode, 0, strip.seqMidi, strip.seqRouted, true);

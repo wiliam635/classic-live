@@ -38,12 +38,25 @@ public:
     DrumRollPanel (Engine& e, Strip& s) : engine (e), strip (s)
     {
         hits = strip.seq.copy();
+        if (strip.seq.noteMode.load()) selectedNote = hits.empty() ? 60 : hits.front().note;
         buildLanes();
 
         play.setClickingTogglesState (false);
         play.onClick = [this] { strip.seq.running = ! strip.seq.running.load(); refreshButtons(); };
         addAndMakeVisible (play);
 
+        modeBox.addItemList ({ "Bateria", "Notas" }, 1);
+        modeBox.setSelectedItemIndex (strip.seq.noteMode.load() ? 1 : 0, juce::dontSendNotification);
+        modeBox.setTooltip (U ("Bateria: uma linha por peça. Notas: teclado completo, com duração da nota, para qualquer instrumento."));
+        modeBox.onChange = [this]
+        {
+            strip.seq.noteMode = modeBox.getSelectedItemIndex() == 1;
+            selectedNote = strip.seq.noteMode.load() ? (hits.empty() ? 60 : hits.front().note) : 38;
+            buildLanes();
+            layoutRoll();
+            scrollToNotes();
+        };
+        addAndMakeVisible (modeBox);
         bars.addItemList ({ "1 compasso", "2 compassos", "4 compassos", "8 compassos" }, 1);
         bars.onChange = [this]
         {
@@ -76,7 +89,7 @@ public:
         exportMidi.setButtonText (U ("Exportar MIDI…"));
         exportMidi.onClick = [this] { chooseExport(); };
 
-        hint.setText (U ("Clique para escrever uma nota, arraste para pintar. Botão direito apaga. Clique no nome da peça para ouvir. Embaixo: intensidade da peça escolhida."),
+        hint.setText (U ("Bateria: clique escreve, arraste pinta. Notas: arraste para a direita para dar duração. Botão direito ou clique numa nota apaga. Clique no nome da linha para ouvir. Embaixo: intensidade."),
                       juce::dontSendNotification);
         hint.setFont (font (12.0f));
         hint.setColour (juce::Label::textColourId, colours::dim);
@@ -92,6 +105,7 @@ public:
         setSize (940, 600);
         refreshButtons();
         layoutRoll();
+        scrollToNotes();
         startTimerHz (30);
     }
 
@@ -103,6 +117,8 @@ public:
         auto top = area.removeFromTop (28);
         play.setBounds (top.removeFromLeft (90));
         top.removeFromLeft (8);
+        modeBox.setBounds (top.removeFromLeft (92));
+        top.removeFromLeft (6);
         bars.setBounds (top.removeFromLeft (118));
         top.removeFromLeft (6);
         beats.setBounds (top.removeFromLeft (96));
@@ -131,7 +147,8 @@ public:
     }
 
 private:
-    static constexpr int labelWidth = 130, rowHeight = 22;
+    static constexpr int labelWidth = 130;
+    int rowH() const { return strip.seq.noteMode.load() ? 16 : 22; }
 
     struct Lane { juce::String name; int note; };
     struct Roll;
@@ -153,12 +170,12 @@ private:
     {
         DrumRollPanel* owner = nullptr;
         bool painting = false, erasing = false;
-        int lastTick = -1, lastLane = -1;
+        int lastTick = -1, lastLane = -1, sizing = -1, sizingStart = 0;
 
         void paint (juce::Graphics& g) override { owner->paintRoll (g, *this); }
         void mouseDown (const juce::MouseEvent& e) override { owner->rollMouse (e, true); }
         void mouseDrag (const juce::MouseEvent& e) override { owner->rollMouse (e, false); }
-        void mouseUp (const juce::MouseEvent&) override { painting = erasing = false; lastTick = lastLane = -1; }
+        void mouseUp (const juce::MouseEvent&) override { painting = erasing = false; lastTick = lastLane = -1; sizing = -1; }
     };
 
     struct VelocityLane : public juce::Component
@@ -179,7 +196,7 @@ private:
     float lastPlay = -2.0f;
 
     juce::TextButton play, templates, undo, clear, doubleIt, importMidi, exportMidi;
-    juce::ComboBox bars, beats, grid;
+    juce::ComboBox bars, beats, grid, modeBox;
     juce::Label hint;
     juce::Viewport viewport;
     Roll roll;
@@ -189,9 +206,14 @@ private:
     //--------------------------------------------------------------------------
     void buildLanes()
     {
-        // do alto para baixo: pratos, chimbais, toms, caixa, bumbo, percussão
-        static const int order[] { 49, 57, 52, 55, 53, 51, 59, 46, 42, 44, 50, 48, 47, 45, 43, 41, 40, 38, 37, 39, 36, 35, 54, 56, 58 };
         lanes.clear();
+        if (strip.seq.noteMode.load())
+        {
+            for (int n = 108; n >= 24; --n) lanes.push_back ({ noteLabel (n) + " (" + juce::String (n) + ")", n });
+            return;
+        }
+        // bateria, do alto para baixo: pratos, chimbais, toms, caixa, bumbo, percussão
+        static const int order[] { 49, 57, 52, 55, 53, 51, 59, 46, 42, 44, 50, 48, 47, 45, 43, 41, 40, 38, 37, 39, 36, 35, 54, 56, 58 };
         auto nameOf = [] (int note) -> juce::String
         {
             for (auto& p : DrumMapPanel::pieces())
@@ -210,9 +232,21 @@ private:
         for (int n : extra) lanes.push_back ({ nameOf (n), n });
     }
 
+    void scrollToNotes()
+    {
+        int top = 0;
+        if (strip.seq.noteMode.load())
+        {
+            int highest = 72;
+            if (! hits.empty()) { highest = 0; for (auto& h : hits) highest = juce::jmax (highest, h.note); }
+            top = juce::jmax (0, (108 - juce::jmin (108, highest + 6)) * rowH());
+        }
+        viewport.setViewPosition (0, top);
+    }
+
     void layoutRoll()
     {
-        roll.setSize (juce::jmax (200, viewport.getWidth() - viewport.getScrollBarThickness()), (int) lanes.size() * rowHeight);
+        roll.setSize (juce::jmax (200, viewport.getWidth() - viewport.getScrollBarThickness()), (int) lanes.size() * rowH());
         roll.repaint();
         velocity.repaint();
         for (int i = 0; i < bars.getNumItems(); ++i)
@@ -267,13 +301,17 @@ private:
         g.fillAll (colours::background);
         for (int i = 0; i < (int) lanes.size(); ++i)
         {
-            const int y = i * rowHeight;
+            const int y = i * rowH();
             const bool sel = lanes[(size_t) i].note == selectedNote;
-            g.setColour (sel ? colours::raised.brighter (0.1f) : (i % 2 == 0 ? colours::panel : colours::panel.darker (0.2f)));
-            g.fillRect (0, y, width, rowHeight);
+            const int semitone = lanes[(size_t) i].note % 12;
+            const bool black = strip.seq.noteMode.load() && (semitone == 1 || semitone == 3 || semitone == 6 || semitone == 8 || semitone == 10);
+            g.setColour (sel ? colours::raised.brighter (0.1f)
+                             : strip.seq.noteMode.load() ? (black ? colours::panel.darker (0.35f) : colours::panel)
+                                                         : (i % 2 == 0 ? colours::panel : colours::panel.darker (0.2f)));
+            g.fillRect (0, y, width, rowH());
             g.setColour (sel ? colours::text : colours::dim);
             g.setFont (font (12.5f));
-            g.drawText (lanes[(size_t) i].name, 8, y, labelWidth - 12, rowHeight, juce::Justification::centredLeft);
+            g.drawText (lanes[(size_t) i].name, 8, y, labelWidth - 12, rowH(), juce::Justification::centredLeft);
         }
         const int snap = snapTicks();
         for (int t = 0; t <= total; t += snap)
@@ -296,9 +334,11 @@ private:
             for (int i = 0; i < (int) lanes.size(); ++i) if (lanes[(size_t) i].note == h.note) lane = i;
             if (lane < 0) continue;
             const float x = (float) (labelWidth + h.tick * ppt);
-            const float w = (float) juce::jmax (5.0, juce::jmin (snap * ppt - 1.0, 18.0));
+            const bool pitched = strip.seq.noteMode.load();
+            const float w = pitched ? (float) juce::jmax (5.0, (h.length > 0 ? h.length : snap) * ppt - 1.0)
+                                    : (float) juce::jmax (5.0, juce::jmin (snap * ppt - 1.0, 18.0));
             g.setColour (colour.withBrightness (0.55f + 0.45f * (float) h.velocity / 127.0f));
-            g.fillRoundedRectangle (x + 1.0f, (float) (lane * rowHeight + 3), w, (float) rowHeight - 6.0f, 2.5f);
+            g.fillRoundedRectangle (x + 1.0f, (float) (lane * rowH() + 2), w, (float) rowH() - 4.0f, 2.5f);
         }
         const float pos = strip.seq.playBeat.load();
         if (strip.seq.running.load() && pos >= 0.0f)
@@ -336,7 +376,7 @@ private:
     {
         const double ppt = pixelsPerTick (roll.getWidth());
         const int snap = snapTicks();
-        const int lane = e.y / rowHeight;
+        const int lane = e.y / rowH();
         if (lane < 0 || lane >= (int) lanes.size()) return;
         if (e.x < labelWidth)
         {
@@ -356,6 +396,11 @@ private:
         roll.lastTick = tick;
         roll.lastLane = lane;
         const int note = lanes[(size_t) lane].note;
+        if (strip.seq.noteMode.load())
+        {
+            noteMouse (e, down, note, tick, snap);
+            return;
+        }
         const int existing = findHit (tick, note);
         if (down)
         {
@@ -372,6 +417,48 @@ private:
         {
             hits.push_back ({ tick, note, newVelocity });
             if (down) strip.previewNote = mapped (note);
+        }
+        const auto copy = hits;
+        strip.seq.edit ([&copy] (std::vector<DrumHit>& h) { h = copy; });
+        roll.repaint();
+        velocity.repaint();
+    }
+
+    // Modo Notas: clicar e arrastar para a direita cria uma nota com a duração arrastada; clicar numa nota apaga.
+    int findCovering (int tick, int note, int snap) const
+    {
+        for (int i = 0; i < (int) hits.size(); ++i)
+            if (hits[(size_t) i].note == note && tick >= hits[(size_t) i].tick
+                && tick < hits[(size_t) i].tick + juce::jmax (hits[(size_t) i].length, snap))
+                return i;
+        return -1;
+    }
+
+    void noteMouse (const juce::MouseEvent& e, bool down, int note, int tick, int snap)
+    {
+        if (down)
+        {
+            remember();
+            selectedNote = note;
+            const int covering = findCovering (tick, note, snap);
+            roll.erasing = e.mods.isPopupMenu() || covering >= 0;
+            if (roll.erasing)
+            {
+                if (covering >= 0) hits.erase (hits.begin() + covering);
+            }
+            else
+            {
+                hits.push_back ({ tick, note, newVelocity, snap });
+                roll.sizing = (int) hits.size() - 1;
+                roll.sizingStart = tick;
+                strip.previewNote = mapped (note);
+            }
+        }
+        else if (roll.sizing >= 0 && roll.sizing < (int) hits.size())
+            hits[(size_t) roll.sizing].length = juce::jlimit (snap, juce::jmax (snap, totalTicks() - roll.sizingStart), tick - roll.sizingStart + snap);
+        else if (roll.erasing)
+        {
+            if (const int covering = findCovering (tick, note, snap); covering >= 0) hits.erase (hits.begin() + covering);
         }
         const auto copy = hits;
         strip.seq.edit ([&copy] (std::vector<DrumHit>& h) { h = copy; });
@@ -419,6 +506,8 @@ private:
             menu.addItem (juce::String::fromUTF8 (list[(size_t) i].name), [this, i]
             {
                 remember();
+                strip.seq.noteMode = false;
+                modeBox.setSelectedItemIndex (0, juce::dontSendNotification);
                 strip.seq.beatsPerBar = 4;
                 applyTemplate (hits, drumTemplates()[(size_t) i].steps, strip.seq.bars.load());
                 commit();
@@ -448,8 +537,9 @@ private:
         track.addEvent (juce::MidiMessage::timeSignatureMetaEvent (strip.seq.beatsPerBar.load(), 4), 0);
         for (auto& h : hits)
         {
-            track.addEvent (juce::MidiMessage::noteOn (10, h.note, (juce::uint8) h.velocity), h.tick);
-            track.addEvent (juce::MidiMessage::noteOff (10, h.note), h.tick + seqPpq / 8);
+            const int channel = strip.seq.noteMode.load() ? 1 : 10;
+            track.addEvent (juce::MidiMessage::noteOn (channel, h.note, (juce::uint8) h.velocity), h.tick);
+            track.addEvent (juce::MidiMessage::noteOff (channel, h.note), h.tick + (h.length > 0 ? h.length : seqPpq / 8));
         }
         track.addEvent (juce::MidiMessage::endOfTrack(), totalTicks());
         track.updateMatchedPairs();
@@ -480,13 +570,19 @@ private:
         if (! in.openedOk() || ! midi.readFrom (in) || midi.getTimeFormat() <= 0) return;
         const double scale = (double) seqPpq / midi.getTimeFormat();
         std::vector<DrumHit> imported;
-        int beatsInBar = 4;
+        int beatsInBar = 4, onDrumChannel = 0;
         for (int t = 0; t < midi.getNumTracks(); ++t)
             for (auto* ev : *midi.getTrack (t))
             {
                 auto& m = ev->message;
                 if (m.isNoteOn() && m.getVelocity() > 0)
-                    imported.push_back ({ juce::roundToInt (m.getTimeStamp() * scale), m.getNoteNumber(), m.getVelocity() });
+                {
+                    DrumHit hit { juce::roundToInt (m.getTimeStamp() * scale), m.getNoteNumber(), m.getVelocity(), 0 };
+                    if (ev->noteOffObject != nullptr)
+                        hit.length = juce::jmax (1, juce::roundToInt ((ev->noteOffObject->message.getTimeStamp() - m.getTimeStamp()) * scale));
+                    imported.push_back (hit);
+                    if (m.getChannel() == 10) ++onDrumChannel;
+                }
                 else if (m.isTimeSignatureMetaEvent())
                 {
                     int numerator = 4, denominator = 4;
@@ -504,10 +600,15 @@ private:
             if (h.tick < count * barTicks && std::none_of (kept.begin(), kept.end(), [&h] (const DrumHit& k) { return k == h; }))
                 kept.push_back (h);
         remember();
+        const bool drums = onDrumChannel * 2 > (int) imported.size();
+        if (drums) for (auto& h : kept) h.length = 0;
+        strip.seq.noteMode = ! drums;
+        modeBox.setSelectedItemIndex (drums ? 0 : 1, juce::dontSendNotification);
         hits = std::move (kept);
         strip.seq.beatsPerBar = beatsInBar;
         strip.seq.bars = count;
         commit();
+        scrollToNotes();
     }
 
     void timerCallback() override
