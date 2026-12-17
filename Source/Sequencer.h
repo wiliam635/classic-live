@@ -1,0 +1,369 @@
+#pragma once
+// Arpejador e sequenciador de bateria (piano roll). Os dois seguem o andamento do metrônomo
+// (posição em tempos do motor), por isso ficam sempre em sincronia com ele e entre si.
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <vector>
+
+namespace cl
+{
+//==============================================================================
+// Arpejador
+//==============================================================================
+struct ArpSettings
+{
+    std::atomic<bool> on { false }, latch { false };
+    std::atomic<int> mode { 0 };        // 0 sobe, 1 desce, 2 sobe e desce, 3 desce e sobe, 4 aleatório, 5 ordem tocada, 6 acorde
+    std::atomic<int> rate { 3 };        // índice em arpRates()
+    std::atomic<int> octaves { 1 };     // 1 a 4
+    std::atomic<int> gate { 70 };       // % da duração do passo
+    std::atomic<int> swing { 0 };       // 0 a 100 %
+    std::atomic<int> velocity { 0 };    // 0 = usa a intensidade tocada
+};
+
+struct ArpRate { const char* name; double beats; };
+inline const std::array<ArpRate, 6>& arpRates()
+{
+    static const std::array<ArpRate, 6> r { { { "1/4", 1.0 }, { "1/8", 0.5 }, { "1/8 tercina", 1.0 / 3.0 },
+                                              { "1/16", 0.25 }, { "1/16 tercina", 1.0 / 6.0 }, { "1/32", 0.125 } } };
+    return r;
+}
+inline const char* const* arpModeNames()
+{
+    static const char* const names[] { "Sobe", "Desce", "Sobe e desce", "Desce e sobe", "Aleatório", "Ordem tocada", "Acorde", nullptr };
+    return names;
+}
+
+class ArpState
+{
+public:
+    bool busy() const { return count > 0 || soundingCount > 0; }
+
+    void reset()
+    {
+        count = 0; soundingCount = 0; offBeat = -1.0; nextK = invalid; pos = 0;
+        down.fill (false);
+    }
+
+    // Lê `in`, escreve em `out` (limpo antes). Com on = false apenas solta o que estiver soando e repassa tudo.
+    void process (const juce::MidiBuffer& in, juce::MidiBuffer& out, int n, double beatStart, double bps, bool on,
+                  const ArpSettings& set, int keyLow, int keyHigh, int velLow, int velHigh, int wantedChannel)
+    {
+        out.clear();
+        if (! on)
+        {
+            for (int i = 0; i < soundingCount; ++i)
+                out.addEvent (juce::MidiMessage::noteOff (sounding[(size_t) i].channel, sounding[(size_t) i].note), 0);
+            reset();
+            out.addEvents (in, 0, n, 0);
+            return;
+        }
+
+        const bool latch = set.latch.load();
+        if (! latch) dropReleased();
+
+        const double step = arpRates()[(size_t) juce::jlimit (0, 5, set.rate.load())].beats;
+        const double swing = juce::jlimit (0, 100, set.swing.load()) / 100.0 * 0.5;
+        if (std::abs (step - lastStep) > 1e-9) { lastStep = step; nextK = invalid; }
+        auto stepTime = [&] (juce::int64 k) { return (double) k * step + ((k & 1) != 0 ? swing * step : 0.0); };
+
+        const double b1 = beatStart + n * bps;
+        if (nextK == invalid)
+            nextK = (juce::int64) std::floor (beatStart / step) - 1;
+        while (stepTime (nextK) < beatStart - 1e-9) ++nextK;
+        if (stepTime (nextK) > beatStart + 2.0 * step + 1.0) nextK = (juce::int64) std::floor (beatStart / step);
+
+        auto it = in.begin();
+        const auto end = in.end();
+        for (;;)
+        {
+            const int eventAt = it != end ? (*it).samplePosition : kNone;
+            int stepAt = kNone, offAt = kNone;
+            if (const double t = stepTime (nextK); t < b1) stepAt = juce::jlimit (0, n - 1, (int) std::ceil ((t - beatStart) / bps));
+            if (offBeat >= 0.0 && soundingCount > 0 && offBeat < b1) offAt = juce::jlimit (0, n - 1, (int) std::ceil ((offBeat - beatStart) / bps));
+            const int at = juce::jmin (eventAt, stepAt, offAt);
+            if (at == kNone) break;
+
+            if (offAt == at)
+            {
+                releaseSounding (out, at);
+                offBeat = -1.0;
+            }
+            else if (eventAt == at)
+            {
+                handle ((*it).getMessage(), at, out, set, keyLow, keyHigh, velLow, velHigh, wantedChannel);
+                ++it;
+            }
+            else
+            {
+                const double t = stepTime (nextK);
+                fire (out, at, set);
+                offBeat = t + juce::jlimit (5, 100, set.gate.load()) / 100.0 * step;
+                ++nextK;
+            }
+        }
+    }
+
+private:
+    static constexpr int kNone = 0x7fffffff;
+    static constexpr juce::int64 invalid = (juce::int64) 1 << 62;
+    struct Key { int note = 0, velocity = 100, channel = 1; };
+    struct Voice { int note = 0, channel = 1; };
+
+    std::array<Key, 16> keys {};
+    int count = 0;
+    std::array<bool, 128> down {};
+    std::array<Voice, 64> sounding {};
+    int soundingCount = 0;
+    double offBeat = -1.0, lastStep = 0.0;
+    juce::int64 nextK = invalid;
+    int pos = 0;
+    juce::uint32 seed = 12345u;
+
+    void dropReleased()
+    {
+        int w = 0;
+        for (int i = 0; i < count; ++i)
+            if (down[(size_t) keys[(size_t) i].note]) keys[(size_t) w++] = keys[(size_t) i];
+        count = w;
+    }
+
+    void releaseSounding (juce::MidiBuffer& out, int at)
+    {
+        for (int i = 0; i < soundingCount; ++i)
+            out.addEvent (juce::MidiMessage::noteOff (sounding[(size_t) i].channel, sounding[(size_t) i].note), at);
+        soundingCount = 0;
+    }
+
+    void handle (const juce::MidiMessage& m, int at, juce::MidiBuffer& out, const ArpSettings& set,
+                 int keyLow, int keyHigh, int velLow, int velHigh, int wanted)
+    {
+        const int channel = m.getChannel();
+        const bool mine = channel >= 1 && (wanted == 0 || channel == wanted);
+        if (m.isAllNotesOff() || m.isAllSoundOff())
+        {
+            releaseSounding (out, at);
+            count = 0; down.fill (false); offBeat = -1.0;
+            out.addEvent (m, at);
+            return;
+        }
+        if (! mine || (! m.isNoteOn() && ! m.isNoteOff()))
+        {
+            out.addEvent (m, at);
+            return;
+        }
+        const int note = m.getNoteNumber();
+        if (m.isNoteOn())
+        {
+            const int velocity = m.getVelocity();
+            if (note < keyLow || note > keyHigh || velocity < velLow || velocity > velHigh) return;
+            bool anyDown = false;
+            for (int i = 0; i < 128 && ! anyDown; ++i) anyDown = down[(size_t) i];
+            if (set.latch.load() && ! anyDown) count = 0;
+            down[(size_t) note] = true;
+            for (int i = 0; i < count; ++i)
+                if (keys[(size_t) i].note == note) { keys[(size_t) i].velocity = velocity; return; }
+            if (count == 0) pos = 0;
+            if (count < (int) keys.size()) keys[(size_t) count++] = { note, velocity, channel };
+        }
+        else
+        {
+            down[(size_t) note] = false;
+            if (! set.latch.load()) dropReleased();
+        }
+    }
+
+    // Monta a sequência (nota, intensidade, canal) do modo escolhido e toca o próximo passo.
+    void fire (juce::MidiBuffer& out, int at, const ArpSettings& set)
+    {
+        releaseSounding (out, at);
+        if (count == 0) return;
+
+        const int mode = set.mode.load();
+        std::array<Key, 16> base = keys;
+        if (mode != 5)
+            std::sort (base.begin(), base.begin() + count, [] (const Key& a, const Key& b) { return a.note < b.note; });
+
+        std::array<Key, 64> ext {};
+        int length = 0;
+        const int octaves = juce::jlimit (1, 4, set.octaves.load());
+        for (int o = 0; o < octaves; ++o)
+            for (int i = 0; i < count; ++i)
+                if (base[(size_t) i].note + 12 * o <= 127)
+                {
+                    ext[(size_t) length] = base[(size_t) i];
+                    ext[(size_t) length++].note += 12 * o;
+                }
+
+        const int fixed = set.velocity.load();
+        auto play = [&] (const Key& k)
+        {
+            if (soundingCount >= (int) sounding.size()) return;
+            const int v = fixed > 0 ? fixed : k.velocity;
+            out.addEvent (juce::MidiMessage::noteOn (k.channel, k.note, (juce::uint8) juce::jlimit (1, 127, v)), at);
+            sounding[(size_t) soundingCount++] = { k.note, k.channel };
+        };
+
+        if (mode == 6)
+        {
+            for (int i = 0; i < length; ++i) play (ext[(size_t) i]);
+            return;
+        }
+
+        std::array<Key, 130> seq {};
+        int total = 0;
+        auto add = [&] (const Key& k) { if (total < (int) seq.size()) seq[(size_t) total++] = k; };
+        switch (mode)
+        {
+            case 1: for (int i = length - 1; i >= 0; --i) add (ext[(size_t) i]); break;
+            case 2:
+                for (int i = 0; i < length; ++i) add (ext[(size_t) i]);
+                for (int i = length - 2; i >= 1; --i) add (ext[(size_t) i]);
+                break;
+            case 3:
+                for (int i = length - 1; i >= 0; --i) add (ext[(size_t) i]);
+                for (int i = 1; i <= length - 2; ++i) add (ext[(size_t) i]);
+                break;
+            default: for (int i = 0; i < length; ++i) add (ext[(size_t) i]); break;
+        }
+        if (total == 0) return;
+        int index;
+        if (mode == 4)
+        {
+            seed = seed * 1664525u + 1013904223u;
+            index = (int) ((seed >> 8) % (juce::uint32) total);
+        }
+        else
+            index = pos++ % total;
+        play (seq[(size_t) index]);
+    }
+};
+
+//==============================================================================
+// Sequenciador de bateria (piano roll)
+//==============================================================================
+constexpr int seqPpq = 480;      // resolução das posições guardadas (ticks por tempo)
+
+struct DrumHit
+{
+    int tick = 0, note = 36, velocity = 100;
+    bool operator== (const DrumHit& o) const { return tick == o.tick && note == o.note; }
+};
+
+class DrumSequencer
+{
+public:
+    std::atomic<bool> running { false };
+    std::atomic<int> bars { 2 }, beatsPerBar { 4 };
+    std::atomic<float> playBeat { -1.0f };      // posição dentro do padrão, em tempos (para a tela); -1 = parado
+
+    // Edição (thread de mensagens). O áudio só lê com tryLock.
+    template <typename F> void edit (F&& f) { const juce::SpinLock::ScopedLockType sl (lock); f (hits); }
+    std::vector<DrumHit> copy() const { const juce::SpinLock::ScopedLockType sl (lock); return hits; }
+    bool empty() const { const juce::SpinLock::ScopedLockType sl (lock); return hits.empty(); }
+    double lengthBeats() const { return (double) bars.load() * beatsPerBar.load(); }
+    bool active() const { return wasRunning || pendingCount > 0; }
+
+    // Gera as notas do bloco em `out` (canal `channel`). Começa no próximo compasso do metrônomo.
+    void process (juce::MidiBuffer& out, int n, double beatStart, double bps, int channel)
+    {
+        const double b1 = beatStart + n * bps;
+        if (! running.load())
+        {
+            if (wasRunning)
+            {
+                for (int i = 0; i < pendingCount; ++i)
+                    out.addEvent (juce::MidiMessage::noteOff (pending[(size_t) i].channel, pending[(size_t) i].note), 0);
+                pendingCount = 0;
+                wasRunning = false;
+                playBeat = -1.0f;
+            }
+            return;
+        }
+        const double perBar = (double) juce::jmax (1, beatsPerBar.load());
+        const double length = juce::jmax (1.0, lengthBeats());
+        if (! wasRunning)
+        {
+            startBeat = std::ceil (beatStart / perBar - 1e-9) * perBar;
+            wasRunning = true;
+        }
+
+        // notas que terminam neste bloco
+        for (int i = 0; i < pendingCount;)
+        {
+            if (pending[(size_t) i].offBeat < b1)
+            {
+                const int at = juce::jlimit (0, n - 1, (int) std::ceil ((pending[(size_t) i].offBeat - beatStart) / bps));
+                out.addEvent (juce::MidiMessage::noteOff (pending[(size_t) i].channel, pending[(size_t) i].note), at);
+                pending[(size_t) i] = pending[(size_t) --pendingCount];
+            }
+            else ++i;
+        }
+
+        const double rel0 = beatStart - startBeat, rel1 = b1 - startBeat;
+        playBeat = rel0 < 0.0 ? -1.0f : (float) std::fmod (rel0, length);
+        if (rel1 <= 0.0) return;
+
+        const juce::SpinLock::ScopedTryLockType sl (lock);
+        if (! sl.isLocked()) return;
+        const double from = juce::jmax (0.0, rel0);
+        const juce::int64 firstCycle = (juce::int64) std::floor (from / length), lastCycle = (juce::int64) std::floor (rel1 / length);
+        for (auto cycle = firstCycle; cycle <= lastCycle; ++cycle)
+            for (const auto& hit : hits)
+            {
+                const double t = (double) cycle * length + (double) hit.tick / seqPpq;
+                if (t < from || t >= rel1 || hit.tick >= (int) (length * seqPpq)) continue;
+                const int at = juce::jlimit (0, n - 1, (int) std::ceil ((t - rel0) / bps));
+                for (int i = 0; i < pendingCount; ++i)      // mesma nota ainda soando: solta antes
+                    if (pending[(size_t) i].note == hit.note)
+                    {
+                        out.addEvent (juce::MidiMessage::noteOff (pending[(size_t) i].channel, hit.note), at);
+                        pending[(size_t) i] = pending[(size_t) --pendingCount];
+                        break;
+                    }
+                out.addEvent (juce::MidiMessage::noteOn (channel, hit.note, (juce::uint8) juce::jlimit (1, 127, hit.velocity)), at);
+                if (pendingCount < (int) pending.size())
+                    pending[(size_t) pendingCount++] = { hit.note, channel, startBeat + t + 0.125 };
+            }
+    }
+
+private:
+    struct Pending { int note = 0, channel = 1; double offBeat = 0.0; };
+
+    mutable juce::SpinLock lock;
+    std::vector<DrumHit> hits;
+    std::array<Pending, 128> pending {};
+    int pendingCount = 0;
+    bool wasRunning = false;
+    double startBeat = 0.0;
+};
+
+// Modelos de partida para o piano roll (16 passos por compasso de 4 tempos; notas General MIDI).
+struct DrumTemplate { const char* name; const char* steps; };   // "nota:passo,passo,…;nota:…"
+inline const std::array<DrumTemplate, 6>& drumTemplates()
+{
+    static const std::array<DrumTemplate, 6> t { {
+        { "Rock 8", "36:0,8,10;38:4,12;42:0,2,4,6,8,10,12,14" },
+        { "Pop 16", "36:0,7,8;38:4,12;42:0,2,4,6,8,10,12,14;46:15" },
+        { "Disco", "36:0,4,8,12;38:4,12;42:2,6,10,14;46:2,6,10,14" },
+        { "Funk", "36:0,3,6,10;38:4,12,15;42:0,2,4,6,8,10,12,14" },
+        { "Bossa nova", "36:0,6,8,14;37:0,3,6,10,13;42:0,2,4,6,8,10,12,14" },
+        { "Balada", "36:0,10;38:4,12;42:0,2,4,6,8,10,12,14" } } };
+    return t;
+}
+
+inline void applyTemplate (std::vector<DrumHit>& hits, const char* spec, int bars)
+{
+    hits.clear();
+    for (auto& lane : juce::StringArray::fromTokens (juce::String (spec), ";", {}))
+    {
+        const int note = lane.upToFirstOccurrenceOf (":", false, false).getIntValue();
+        for (auto& s : juce::StringArray::fromTokens (lane.fromFirstOccurrenceOf (":", false, false), ",", {}))
+            for (int bar = 0; bar < bars; ++bar)
+                hits.push_back ({ (bar * 16 + s.getIntValue()) * (seqPpq / 4), note, (note == 42 || note == 46) && s.getIntValue() % 4 != 0 ? 70 : 100 });
+    }
+}
+} // namespace cl

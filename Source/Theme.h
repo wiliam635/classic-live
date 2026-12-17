@@ -48,6 +48,9 @@ public:
         setColour (juce::ResizableWindow::backgroundColourId, background);
         setColour (juce::DocumentWindow::textColourId, text);
         setColour (juce::TextButton::buttonColourId, raised);
+        setColour (juce::ToggleButton::tickColourId, green);
+        setColour (juce::ToggleButton::tickDisabledColourId, dim);
+        setColour (juce::ToggleButton::textColourId, text);
         setColour (juce::TextButton::buttonOnColourId, accent);
         setColour (juce::TextButton::textColourOffId, text);
         setColour (juce::TextButton::textColourOnId, juce::Colours::white);

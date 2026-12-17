@@ -193,6 +193,27 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
             if (s.drumMap[(size_t) i] != i) changes.add (juce::String (i) + ":" + juce::String ((int) s.drumMap[(size_t) i]));
         e->setAttribute ("drummap", changes.joinIntoString (","));
     }
+    if (s.arpSettings.on || s.arpSettings.latch || s.arpSettings.mode != 0 || s.arpSettings.rate != 3)
+    {
+        auto* a = e->createNewChildElement ("arp");
+        a->setAttribute ("on", s.arpSettings.on.load());
+        a->setAttribute ("latch", s.arpSettings.latch.load());
+        a->setAttribute ("mode", s.arpSettings.mode.load());
+        a->setAttribute ("rate", s.arpSettings.rate.load());
+        a->setAttribute ("octaves", s.arpSettings.octaves.load());
+        a->setAttribute ("gate", s.arpSettings.gate.load());
+        a->setAttribute ("swing", s.arpSettings.swing.load());
+        a->setAttribute ("velocity", s.arpSettings.velocity.load());
+    }
+    if (const auto hits = s.seq.copy(); ! hits.empty())
+    {
+        auto* q = e->createNewChildElement ("drumseq");
+        q->setAttribute ("bars", s.seq.bars.load());
+        q->setAttribute ("beats", s.seq.beatsPerBar.load());
+        juce::StringArray list;
+        for (auto& h : hits) list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity));
+        q->setAttribute ("hits", list.joinIntoString (","));
+    }
     e->setAttribute ("keyLow", s.keyLow.load());
     e->setAttribute ("keyHigh", s.keyHigh.load());
     e->setAttribute ("velLow", s.velLow.load());
@@ -398,6 +419,30 @@ struct Loader : std::enable_shared_from_this<Loader>
                         s->drumMap[(size_t) from] = (signed char) juce::jlimit (-1, 127, pair.fromFirstOccurrenceOf (":", false, false).getIntValue());
                 }
                 s->drumMapOn = true;
+            }
+            if (auto* a = x->getChildByName ("arp"))
+            {
+                s->arpSettings.on = a->getBoolAttribute ("on");
+                s->arpSettings.latch = a->getBoolAttribute ("latch");
+                s->arpSettings.mode = juce::jlimit (0, 6, a->getIntAttribute ("mode"));
+                s->arpSettings.rate = juce::jlimit (0, 5, a->getIntAttribute ("rate", 3));
+                s->arpSettings.octaves = juce::jlimit (1, 4, a->getIntAttribute ("octaves", 1));
+                s->arpSettings.gate = juce::jlimit (5, 100, a->getIntAttribute ("gate", 70));
+                s->arpSettings.swing = juce::jlimit (0, 100, a->getIntAttribute ("swing"));
+                s->arpSettings.velocity = juce::jlimit (0, 127, a->getIntAttribute ("velocity"));
+            }
+            if (auto* q = x->getChildByName ("drumseq"))
+            {
+                s->seq.bars = juce::jlimit (1, 16, q->getIntAttribute ("bars", 2));
+                s->seq.beatsPerBar = juce::jlimit (1, 12, q->getIntAttribute ("beats", 4));
+                std::vector<DrumHit> hits;
+                for (auto& item : juce::StringArray::fromTokens (q->getStringAttribute ("hits"), ",", {}))
+                {
+                    auto f = juce::StringArray::fromTokens (item, ":", {});
+                    if (f.size() == 3)
+                        hits.push_back ({ juce::jmax (0, f[0].getIntValue()), juce::jlimit (0, 127, f[1].getIntValue()), juce::jlimit (1, 127, f[2].getIntValue()) });
+                }
+                s->seq.edit ([&hits] (std::vector<DrumHit>& h) { h = std::move (hits); });
             }
             s->keyLow = x->getIntAttribute ("keyLow", 0);
             s->keyHigh = x->getIntAttribute ("keyHigh", 127);

@@ -370,6 +370,9 @@ int main (int argc, char** argv)
     a->hearIn = 2;
     strip.colour = 0xff3f74f5;
     strip.drumMap[38] = 60; strip.drumMap[36] = -1; strip.drumMapOn = true;
+    strip.arpSettings.on = true; strip.arpSettings.mode = 2; strip.arpSettings.rate = 1; strip.arpSettings.octaves = 3; strip.arpSettings.swing = 40;
+    strip.seq.bars = 4; strip.seq.beatsPerBar = 3;
+    strip.seq.edit ([] (std::vector<DrumHit>& h) { h = { { 0, 36, 100 }, { 240, 42, 70 } }; });
     {
         Snapshot snap;
         snap.name = "Chorus";
@@ -413,6 +416,13 @@ int main (int argc, char** argv)
         check (all[0]->playIn == 9 && all[0]->hearIn == 2 && all[0]->keyShift() == 5, "tom Play In / Hear In preservado");
         check (s.colour == 0xff3f74f5, "cor do canal preservada");
         check (s.drumMapOn && s.drumMap[38] == 60 && s.drumMap[36] == -1 && s.drumMap[42] == 42, "mapa da bateria preservado");
+        check (s.arpSettings.on && s.arpSettings.mode == 2 && s.arpSettings.rate == 1 && s.arpSettings.octaves == 3 && s.arpSettings.swing == 40,
+               "arpejador preservado");
+        {
+            const auto h = s.seq.copy();
+            check (s.seq.bars == 4 && s.seq.beatsPerBar == 3 && h.size() == 2 && h[1].tick == 240 && h[1].note == 42 && h[1].velocity == 70,
+                   "piano roll de bateria preservado");
+        }
         check (all[0]->snapshots.size() == 1 && all[0]->snapshots[0].name == "Chorus"
                    && all[0]->snapshots[0].channels[0].gainDb == -3.5f && all[0]->snapshots[0].channels[0].mute
                    && all[0]->snapshots[0].channels[0].bypass == std::vector<bool> { true, false }, "snapshots preservados");
@@ -581,6 +591,138 @@ int main (int argc, char** argv)
         arr.panic();
         run (arr, 4);
         check (! arr.arranger.running(), "pânico para o estilo");
+    }
+
+    // ---- arpejador e piano roll de bateria (sem motor de áudio: só as regras de tempo)
+    {
+        auto notesOf = [] (const juce::MidiBuffer& b, std::vector<int>& on, std::vector<int>& off)
+        {
+            for (const auto meta : b)
+            {
+                auto m = meta.getMessage();
+                if (m.isNoteOn()) on.push_back (m.getNoteNumber());
+                else if (m.isNoteOff()) off.push_back (m.getNoteNumber());
+            }
+        };
+        const double bps = 120.0 / 60.0 / 48000.0;       // 120 bpm: um tempo = 24000 amostras
+        ArpSettings set;
+        set.on = true; set.rate = 3; set.gate = 50;      // 1/16 = 6000 amostras
+        ArpState arp;
+        juce::MidiBuffer in, out;
+        in.addEvent (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 90), 10);
+        in.addEvent (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 90), 20);
+        in.addEvent (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 90), 30);
+        std::vector<int> on, off;
+        double beat = 0.0;
+        for (int b = 0; b < 140; ++b)                    // 140 blocos de 256 = 35840 amostras, 1,49 tempo
+        {
+            arp.process (b == 0 ? in : juce::MidiBuffer(), out, 256, beat, bps, true, set, 0, 127, 1, 127, 0);
+            notesOf (out, on, off);
+            beat += 256 * bps;
+        }
+        check (on.size() >= 5 && on[0] == 60 && on[1] == 64 && on[2] == 67 && on[3] == 60 && on[4] == 64, "arpejador sobe pelas notas seguradas");
+        check (off.size() + 1 >= on.size(), "cada nota do arpejador é solta");
+
+        // acorde: todas as notas no mesmo passo; oitavas
+        set.mode = 6; set.octaves = 2;
+        ArpState chordArp;
+        on.clear(); off.clear(); beat = 0.0;
+        for (int b = 0; b < 30; ++b)
+        {
+            chordArp.process (b == 0 ? in : juce::MidiBuffer(), out, 256, beat, bps, true, set, 0, 127, 1, 127, 0);
+            notesOf (out, on, off);
+            beat += 256 * bps;
+        }
+        check (on.size() == 6, "modo acorde toca as notas e as oitavas juntas");
+
+        // segurar: soltar as teclas não para o arpejo
+        set.mode = 0; set.octaves = 1; set.latch = true;
+        ArpState held;
+        on.clear(); off.clear(); beat = 0.0;
+        juce::MidiBuffer release;
+        for (const int n : { 60, 64, 67 }) release.addEvent (juce::MidiMessage::noteOff (1, n), 40);
+        for (int b = 0; b < 140; ++b)
+        {
+            juce::MidiBuffer feed;
+            if (b == 0) feed = in;
+            if (b == 1) feed = release;
+            held.process (feed, out, 256, beat, bps, true, set, 0, 127, 1, 127, 0);
+            notesOf (out, on, off);
+            beat += 256 * bps;
+        }
+        check (on.size() >= 5, "segurar mantém o arpejo depois de soltar as teclas");
+
+        // fora da faixa de teclas não entra no arpejo; desligar solta tudo
+        set.latch = false;
+        ArpState ranged;
+        on.clear(); off.clear();
+        juce::MidiBuffer wide;
+        wide.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 90), 0);
+        wide.addEvent (juce::MidiMessage::noteOn (1, 72, (juce::uint8) 90), 0);
+        beat = 0.0;
+        for (int b = 0; b < 40; ++b)
+        {
+            ranged.process (b == 0 ? wide : juce::MidiBuffer(), out, 256, beat, bps, true, set, 60, 127, 1, 127, 0);
+            notesOf (out, on, off);
+            beat += 256 * bps;
+        }
+        bool onlyInside = ! on.empty();
+        for (int n : on) onlyInside = onlyInside && n == 72;
+        check (onlyInside, "teclas fora da faixa do canal não entram no arpejo");
+        ranged.process ({}, out, 256, beat, bps, false, set, 60, 127, 1, 127, 0);
+        check (! ranged.busy(), "desligar o arpejador solta as notas");
+
+        // piano roll: toca no próximo compasso e repete
+        DrumSequencer seq;
+        seq.bars = 1; seq.beatsPerBar = 4;
+        seq.edit ([] (std::vector<DrumHit>& h) { h = { { 0, 36, 100 }, { 480, 38, 90 }, { 960, 36, 100 } }; });
+        seq.running = true;
+        on.clear(); off.clear(); beat = 0.5;           // começa no meio do compasso: espera o próximo
+        int firstOn = -1;
+        for (int b = 0; b < 800; ++b)                  // ~4,3 tempos a partir de 0,5
+        {
+            juce::MidiBuffer gen;
+            seq.process (gen, 256, beat, bps, 10);
+            if (firstOn < 0 && ! gen.isEmpty()) firstOn = (int) std::floor (beat);
+            notesOf (gen, on, off);
+            beat += 256 * bps;
+        }
+        check (firstOn == 3 && on.size() >= 3 && on[0] == 36 && on[1] == 38 && on[2] == 36, "piano roll começa no próximo compasso e toca na ordem");
+        check (seq.playBeat.load() >= 0.0f, "piano roll informa a posição");
+        seq.running = false;
+        juce::MidiBuffer stopped;
+        seq.process (stopped, 256, beat, bps, 10);
+        check (seq.playBeat.load() < 0.0f, "parar o piano roll zera a posição");
+
+        // dentro do motor: o canal com arpejador solta as notas do teclado só nos passos
+        Engine eng;
+        auto concert3 = std::make_unique<Concert>();
+        auto set3 = std::make_unique<Set>();
+        set3->patches.push_back (keysPatch ("Arp"));
+        auto* arpPatch = set3->patches[0].get();
+        concert3->sets.push_back (std::move (set3));
+        eng.setConcert (std::move (concert3));
+        eng.prepare (48000.0, 256);
+        eng.activate (arpPatch);
+        auto& arpStrip = *arpPatch->strips[0];
+        arpStrip.arpSettings.on = true;
+        run (eng, 1, one (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100)));
+        const float immediate = run (eng, 1);
+        check (arpStrip.arp.busy(), "motor repassa as teclas ao arpejador do canal");
+        (void) immediate;
+        const float sound = run (eng, 80);
+        check (sound > 0.01f, "arpejo soa no canal");
+        arpStrip.arpSettings.on = false;
+        run (eng, 4);
+        check (! arpStrip.arp.busy(), "desligar no canal solta o arpejo");
+
+        // piano roll no motor
+        arpStrip.seq.bars = 1;
+        arpStrip.seq.edit ([] (std::vector<DrumHit>& h) { h = { { 0, 60, 110 }, { 480, 64, 110 }, { 960, 67, 110 }, { 1440, 72, 110 } }; });
+        arpStrip.seq.running = true;
+        const float rolled = run (eng, 200);
+        check (rolled > 0.01f, "piano roll toca no canal");
+        arpStrip.seq.running = false;
     }
 
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;

@@ -1,6 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
 #include "Panels.h"
+#include "PianoRoll.h"
 #include "Stems.h"
 #include "Beats.h"
 #include "Style.h"
@@ -159,6 +160,34 @@ public:
                         juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), *out);
                 };
                 write (tuner, "afinador.png");
+            }
+            juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
+            quit();
+            return;
+        }
+
+        if (const int at = args.indexOf ("--roll"); at >= 0 && at + 1 < args.size())   // captura do piano roll e do arpejador
+        {
+            Theme theme;
+            juce::LookAndFeel::setDefaultLookAndFeel (&theme);
+            {
+                Engine engine;
+                Strip strip;
+                strip.name = "Bateria";
+                strip.seq.bars = 2;
+                strip.seq.edit ([] (std::vector<DrumHit>& h) { applyTemplate (h, drumTemplates()[1].steps, 2); });
+                strip.seq.running = true;
+                DrumRollPanel roll (engine, strip);
+                ArpPanel arp (strip);
+                const auto folder = juce::File::getCurrentWorkingDirectory().getChildFile (args[at + 1]);
+                auto write = [&folder] (juce::Component& c, const char* name)
+                {
+                    auto out = folder.getChildFile (name).createOutputStream();
+                    if (out != nullptr)
+                        juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), *out);
+                };
+                write (roll, "piano-roll.png");
+                write (arp, "arpejador.png");
             }
             juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
             quit();

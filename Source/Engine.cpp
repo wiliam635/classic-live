@@ -559,7 +559,7 @@ void Engine::releaseAll (Strip& strip, juce::MidiBuffer& out)
     strip.heldCount = 0;
 }
 
-void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out)
+void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out, bool skipRange)
 {
     out.clear();
     const int wanted = strip.arrangerTrack > 0 ? 0 : strip.midiChannel.load();
@@ -585,7 +585,7 @@ void Engine::routeMidi (Strip& strip, Mode mode, int patchTranspose, const juce:
         {
             if (mode == Mode::ringing) continue;
             const int note = m.getNoteNumber(), velocity = m.getVelocity();
-            if (note < strip.keyLow || note > strip.keyHigh || velocity < strip.velLow || velocity > strip.velHigh) continue;
+            if (! skipRange && (note < strip.keyLow || note > strip.keyHigh || velocity < strip.velLow || velocity > strip.velHigh)) continue;
             int target = note;
             if (strip.drumMapOn)
             {
@@ -702,7 +702,28 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
         if (track > 0 && track <= style::numTracks)
             routeMidi (strip, mode, 0, arrangerMidi[(size_t) track - 1], strip.midi);
         else
-            routeMidi (strip, mode, mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift(), midi, strip.midi);
+        {
+            const int shift = mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift();
+            const bool arpWanted = strip.arpSettings.on && mode != Mode::ringing && ! patch.cutting;
+            if (arpWanted || strip.arp.busy())
+            {
+                strip.arp.process (midi, strip.arpMidi, n, beatPosition, bpm.load() / 60.0 / rate, arpWanted, strip.arpSettings,
+                                   strip.keyLow, strip.keyHigh, strip.velLow, strip.velHigh, strip.midiChannel.load());
+                routeMidi (strip, mode, shift, strip.arpMidi, strip.midi, arpWanted);
+            }
+            else
+                routeMidi (strip, mode, shift, midi, strip.midi);
+        }
+        if (mode != Mode::ringing && ! patch.cutting && (strip.seq.running.load() || strip.seq.active()))
+        {
+            strip.seqMidi.clear();
+            strip.seq.process (strip.seqMidi, n, beatPosition, bpm.load() / 60.0 / rate, juce::jmax (1, strip.midiChannel.load()));
+            if (! strip.seqMidi.isEmpty())
+            {
+                routeMidi (strip, mode, 0, strip.seqMidi, strip.seqRouted, true);
+                strip.midi.addEvents (strip.seqRouted, 0, n, 0);
+            }
+        }
         if (const int preview = strip.previewNote.exchange (-1); preview >= 0 && mode != Mode::ringing)
         {
             if (strip.previewHeld >= 0) strip.midi.addEvent (juce::MidiMessage::noteOff (1, strip.previewHeld), 0);

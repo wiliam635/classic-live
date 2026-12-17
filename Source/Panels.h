@@ -245,7 +245,7 @@ public:
         for (int i = 0; i < (int) pieces().size(); ++i)
         {
             auto* row = rows.add (new Row());
-            row->label.setText (pieces()[(size_t) i].name, juce::dontSendNotification);
+            row->label.setText (juce::String::fromUTF8 (pieces()[(size_t) i].name), juce::dontSendNotification);
             row->label.setFont (font (13.0f));
             row->value.setButtonText ("");
             row->value.onClick = [this, i] { noteMenu (i); };

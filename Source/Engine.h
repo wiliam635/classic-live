@@ -4,6 +4,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include "Common.h"
 #include "Multitrack.h"
+#include "Sequencer.h"
 #include "Style.h"
 
 namespace cl
@@ -50,7 +51,12 @@ struct Strip
     std::atomic<bool> drumMapOn { false };
     std::atomic<int> previewNote { -1 };      // pedido da interface para ouvir uma nota
 
+    ArpSettings arpSettings;                  // arpejador do canal
+    DrumSequencer seq;                        // piano roll de bateria do canal
+
     // somente thread de áudio
+    ArpState arp;
+    juce::MidiBuffer arpMidi, seqMidi, seqRouted;
     int previewHeld = -1, previewSamples = 0;
     std::array<std::array<juce::int16, 128>, 16> held {};   // nota enviada + 1
     int heldCount = 0;
@@ -235,7 +241,7 @@ private:
                             const juce::MidiBuffer& midi);
     float processPatch (Patch&, Mode, const float* const* input, int numIn, int offset,
                         int numSamples, const juce::MidiBuffer& midi);
-    void routeMidi (Strip&, Mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out);
+    void routeMidi (Strip&, Mode, int patchTranspose, const juce::MidiBuffer& in, juce::MidiBuffer& out, bool skipRange = false);
     void runChain (Strip&, juce::AudioBuffer<float>&, int numSamples);
     float finishStrip (Strip&, juce::AudioBuffer<float>&, int numSamples, bool audible);
     static void releaseAll (Strip&, juce::MidiBuffer&);

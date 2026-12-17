@@ -39,6 +39,7 @@ public:
     int outputCount() const;
     void showDrumMapDemo();
     void showDrumMap (Strip&, juce::Component& anchor);
+    void showRoll (Strip&);
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
     void showSlotMenu (Patch&, int stripIndex, int slotIndex, juce::Component& anchorComp);
@@ -143,7 +144,7 @@ private:
 
     juce::TextButton arrangerButton, menuButton, stageButton, vsButton, clickButton, settingsButton, addAuxButton,
                      playInButton, hearInButton, beatsButton, setButton, prevButton, nextButton, plusButton,
-                     saveSnapshotButton, addInstrumentButton, addAudioButton;
+                     saveSnapshotButton, addInstrumentButton;
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
     juce::OwnedArray<juce::TextButton> snapshotButtons;
     std::unique_ptr<ArrangerBar> arrangerBar;
@@ -160,7 +161,7 @@ private:
     std::unique_ptr<VSView> vsView;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
-    std::unique_ptr<juce::DocumentWindow> tunerWindow;
+    std::unique_ptr<juce::DocumentWindow> tunerWindow, rollWindow;
 
     juce::Rectangle<int> displayArea, sidebarArea, statusArea, meterArea, snapshotArea, rangesArea;
 };

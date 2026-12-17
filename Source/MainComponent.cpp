@@ -1,5 +1,6 @@
 #include "Views.h"
 #include "Panels.h"
+#include "PianoRoll.h"
 #include "VSView.h"
 
 namespace cl
@@ -115,7 +116,6 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     });
     saveSnapshotButton.setTooltip (U ("Guarda volume, pan, mute, solo e efeitos ligados de todos os canais deste patch"));
     button (addInstrumentButton, "+ Instrumento", [this] { if (auto* p = editTarget()) addChannel (*p, false); });
-    button (addAudioButton, U ("+ Entrada de áudio"), [this] { if (auto* p = editTarget()) addChannel (*p, true); });
 
     bpmSlider.setSliderStyle (juce::Slider::IncDecButtons);
     bpmSlider.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 62, 26);
@@ -452,6 +452,12 @@ void MainComponent::showDrumMap (Strip& strip, juce::Component& anchorComp)
     showPanel (std::make_unique<DrumMapPanel> (engine, strip), anchorComp);
 }
 
+void MainComponent::showRoll (Strip& strip)
+{
+    rollWindow.reset();
+    showTool (rollWindow, U ("Piano roll de bateria: ") + strip.name, new DrumRollPanel (engine, strip));
+}
+
 void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
 {
     showPanel (std::make_unique<StripPanel> (strip, *engine.concert), anchorComp);
@@ -467,6 +473,7 @@ void MainComponent::showPanel (std::unique_ptr<juce::Component> content, juce::C
 
 void MainComponent::closePanel()
 {
+    rollWindow.reset();
     if (panelBox != nullptr)
     {
         panelBox->setVisible (false);
@@ -734,6 +741,7 @@ void MainComponent::modify (std::function<void()> change)
 
 void MainComponent::closeEditors()
 {
+    rollWindow.reset();
     for (auto* patch : engine.concert->everyPatch())
         for (auto& strip : patch->strips)
             for (auto& slot : strip->slots)
@@ -1139,6 +1147,10 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     {
         ask ("Renomear canal", s->name, [this, s] (juce::String n) { s->name = n; rebuildMixer(); });
     });
+    menu.addItem (strip.isAux ? U ("Excluir auxiliar") : U ("Excluir canal"), [this, p, stripIndex]
+    {
+        modify ([this, p, stripIndex] { engine.removeStrip (*p, stripIndex); });
+    });
     juce::Component::SafePointer<MainComponent> safeThis (this);
     menu.addSubMenu (U ("Saída: ") + route::name (strip.output), outputMenu (strip.output, outputCount(), [safeThis, s] (int r)
     {
@@ -1163,14 +1175,7 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     }
 
     const bool ownStrip = p == engine.concert->arrangerStrips.get();
-    if (ownStrip)
-    {
-        menu.addItem (U ("Excluir faixa"), [this, p, stripIndex]
-        {
-            modify ([this, p, stripIndex] { engine.removeStrip (*p, stripIndex); });
-        });
-        menu.addSeparator();
-    }
+    menu.addSeparator();
 
     juce::PopupMenu tints;
     tints.addItem (U ("Automática"), true, strip.colour == 0, [s] { s->colour = 0; });
@@ -1191,12 +1196,15 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     if (strip.arrangerTrack == 1 || strip.arrangerTrack == 2)
         menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
 
+    if (! strip.isAux && ! strip.isAudio)
+    {
+        menu.addItem (strip.arpSettings.on ? U ("Arpejador… (ligado)") : U ("Arpejador…"),
+                      [this, s, anchorComp = &anchorComp] { showPanel (std::make_unique<ArpPanel> (*s), *anchorComp); });
+        menu.addItem (U ("Piano roll de bateria…"), [this, s] { showRoll (*s); });
+    }
+
     if (strip.isAux)
     {
-        menu.addItem ("Excluir auxiliar", [this, p, stripIndex]
-        {
-            modify ([this, p, stripIndex] { engine.removeStrip (*p, stripIndex); });
-        });
         menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
         return;
     }
@@ -1247,11 +1255,6 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
             if (auto moved = engine.removeStrip (*p, stripIndex))
                 engine.addStrip (*engine.concert->global, std::move (moved));
         });
-    });
-    if (! ownStrip)
-    menu.addItem ("Excluir canal", [this, p, stripIndex]
-    {
-        modify ([this, p, stripIndex] { engine.removeStrip (*p, stripIndex); });
     });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
 }
@@ -2087,8 +2090,6 @@ void MainComponent::resized()
 
     auto addRow = area.removeFromBottom (28);
     addInstrumentButton.setBounds (addRow.removeFromLeft (130));
-    addRow.removeFromLeft (6);
-    addAudioButton.setBounds (addRow.removeFromLeft (160));
     addRow.removeFromLeft (6);
     addAuxButton.setBounds (addRow.removeFromLeft (110));
     area.removeFromBottom (6);
