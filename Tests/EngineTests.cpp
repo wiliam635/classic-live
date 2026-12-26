@@ -1,5 +1,6 @@
 #include "../Source/Beats.h"
 #include "../Source/Host.h"
+#include "../Source/Midi.h"
 #include "../Source/Tuner.h"
 #include "TestPlugins.h"
 #include <iostream>
@@ -619,6 +620,91 @@ int main (int argc, char** argv)
         const float rolled = run (eng, 200);
         check (rolled > 0.01f, "piano roll toca no canal");
         arpStrip.seq.running = false;
+    }
+
+    // ---- sequenciador: gravar do teclado, mute, ligação ao patch e parada
+    {
+        const double bps = 120.0 / 60.0 / 48000.0;
+        DrumSequencer rec;
+        rec.bars = 1; rec.beatsPerBar = 4; rec.noteMode = true; rec.quantize = 120;
+        rec.countIn = true; rec.running = true; rec.recording = true;
+        double beat = 0.0;
+        int echoes = 0;
+        for (int b = 0; b < 1000; ++b)          // 0 a 10,6 tempos: contagem (0-4) e o padrão (a partir de 4)
+        {
+            juce::MidiBuffer in, out;
+            const double end = beat + 256 * bps;
+            auto at = [&] (double when, const juce::MidiMessage& m)
+            {
+                if (when >= beat && when < end) in.addEvent (m, (int) ((when - beat) / bps));
+            };
+            at (4.98, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 90));      // um pouco antes do tempo 2
+            at (5.04, juce::MidiMessage::noteOff (1, 60));
+            rec.process (out, 256, beat, bps, 1);
+            rec.capture (in, 256, beat, bps, 0, 0, 127, 1, 127, 0);
+            for (const auto meta : out) if (meta.getMessage().isNoteOn() && beat < 8.0) ++echoes;
+            beat = end;
+            rec.drain();
+        }
+        const auto h = rec.copy();
+        check (h.size() == 1 && h[0].tick == 480 && h[0].note == 60 && h[0].velocity == 90 && h[0].length == 120,
+               "gravação guarda a nota ajustada à grade");
+        check (echoes == 0, "nota recém-gravada não repete na mesma passada");
+        juce::MidiBuffer again;
+        bool replayed = false;
+        for (int b = 0; b < 400; ++b)
+        {
+            again.clear();
+            rec.process (again, 256, beat, bps, 1);
+            for (const auto meta : again) replayed = replayed || meta.getMessage().isNoteOn();
+            beat += 256 * bps;
+        }
+        check (replayed, "nota gravada toca nas passadas seguintes");
+
+        Engine eng;
+        auto concert4 = std::make_unique<Concert>();
+        auto set4 = std::make_unique<Set>();
+        set4->patches.push_back (keysPatch ("Um"));
+        set4->patches.push_back (keysPatch ("Dois"));
+        auto* one4 = set4->patches[0].get();
+        auto* two = set4->patches[1].get();
+        concert4->sets.push_back (std::move (set4));
+        eng.setConcert (std::move (concert4));
+        eng.prepare (48000.0, 256);
+        eng.activate (one4);
+        auto& seq = two->strips[0]->seq;
+        seq.bars = 1;
+        seq.edit ([] (std::vector<DrumHit>& hits) { hits = { { 0, 60, 100, 0 }, { 960, 64, 100, 0 } }; });
+        two->seqFollow = true;
+        eng.activate (two);
+        check (seq.running.load(), "patch ligado começa a sequência ao entrar");
+        check (run (eng, 400) > 0.01f, "sequência do patch soa");
+        eng.activate (one4);
+        check (! seq.running.load(), "patch ligado para a sequência ao sair");
+        run (eng, 4);
+        check (two->strips[0]->heldCount == 0, "nenhuma nota fica presa ao trocar de patch");
+        two->seqFollow = false;
+        eng.activate (two);
+        seq.muted = true; seq.running = true;
+        run (eng, 800);
+        check (two->strips[0]->heldCount == 0, "trilha em mute não envia notas");
+        seq.muted = false;
+        run (eng, 400);
+        eng.panic();
+        run (eng, 4);
+        check (! seq.running.load(), "pânico para o sequenciador");
+
+        auto& keys = *two->strips[0];
+        keys.seq.edit ([] (std::vector<DrumHit>& hits) { hits.clear(); });
+        keys.seq.noteMode = true;
+        keys.seq.running = true; keys.seq.recording = true;
+        run (eng, 400);                                  // passa do começo do primeiro compasso
+        run (eng, 20, one (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 100)));
+        run (eng, 4, one (juce::MidiMessage::noteOff (1, 67)));
+        keys.seq.drain();
+        const auto recorded = keys.seq.copy();
+        check (recorded.size() == 1 && recorded[0].note == 67, "motor grava a nota tocada no teclado");
+        check (targetName ("seqall").isNotEmpty() && targetName ("gseqclear1").contains ("2"), "alvos MIDI do sequenciador têm nome");
     }
 
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;

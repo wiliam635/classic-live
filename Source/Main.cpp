@@ -1,7 +1,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
 #include "Panels.h"
-#include "PianoRoll.h"
+#include "Tracks.h"
 #include "Stems.h"
 #include "Beats.h"
 #include <iostream>
@@ -152,6 +152,28 @@ public:
                 DrumRollPanel notes (engine, keys);
                 write (notes, "piano-roll-notas.png");
                 write (roll, "piano-roll.png");
+                engine.setConcert (std::make_unique<Concert>());
+                auto demo = std::make_unique<Patch>();
+                demo->name = "Louvor";
+                auto concert = std::make_unique<Concert>();
+                for (const char* name : { "Bateria", "Piano" })
+                {
+                    auto s2 = std::make_unique<Strip>();
+                    s2->name = name;
+                    s2->seq.bars = 2;
+                    const auto copy = juce::String (name) == "Piano" ? keys.seq.copy() : strip.seq.copy();
+                    s2->seq.edit ([&copy] (std::vector<DrumHit>& h) { h = copy; });
+                    demo->strips.push_back (std::move (s2));
+                }
+                auto* shown = demo.get();
+                auto set = std::make_unique<Set>();
+                set->patches.push_back (std::move (demo));
+                concert->sets.push_back (std::move (set));
+                engine.setConcert (std::move (concert));
+                engine.activate (shown);
+                shown->strips[0]->seq.running = true;
+                TracksPanel tracks (engine);
+                write (tracks, "trilhas.png");
                 write (arp, "arpejador.png");
             }
             juce::LookAndFeel::setDefaultLookAndFeel (nullptr);

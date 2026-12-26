@@ -21,6 +21,11 @@ inline juce::String targetName (const juce::String& t)
     if (t == "tuner")     return "Afinador";
     if (t == "panic")     return u ("Pânico");
     if (t == "lock")      return "Travar patch";
+    if (t == "seqall")    return u ("Sequenciador: tocar/parar tudo");
+    if (t.contains ("seq"))
+        return juce::String (t.contains ("play") ? "Tocar/parar" : t.contains ("rec") ? "Gravar" : t.contains ("mute") ? "Mute"
+                             : t.contains ("solo") ? "Solo" : "Limpar")
+               + u (t.startsWith ("g") ? " a sequência do canal do concerto " : " a sequência do canal ") + number;
     if (t.startsWith ("snap")) return "Snapshot " + number;
     if (t.startsWith ("aux")) return "Volume do auxiliar " + number;
 

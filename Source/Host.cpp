@@ -210,6 +210,8 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
         q->setAttribute ("bars", s.seq.bars.load());
         q->setAttribute ("beats", s.seq.beatsPerBar.load());
         q->setAttribute ("notes", s.seq.noteMode.load());
+        q->setAttribute ("mute", s.seq.muted.load());
+        q->setAttribute ("quantize", s.seq.quantize.load());
         juce::StringArray list;
         for (auto& h : hits) list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity) + ":" + juce::String (h.length));
         q->setAttribute ("hits", list.joinIntoString (","));
@@ -252,6 +254,7 @@ std::unique_ptr<juce::XmlElement> patchToXml (const Patch& p)
     e->setAttribute ("colour", juce::String::toHexString ((int) p.colour));
     e->setAttribute ("notes", p.notes);
     e->setAttribute ("instant", p.instantSilence.load());
+    e->setAttribute ("seqFollow", p.seqFollow.load());
     e->setAttribute ("track", p.track);
     e->setAttribute ("trackDb", (double) p.trackDb.load());
     e->setAttribute ("trackLoop", p.trackLoop);
@@ -364,6 +367,7 @@ struct Loader : std::enable_shared_from_this<Loader>
         patch->colour = (juce::uint32) e.getStringAttribute ("colour").getHexValue32();
         patch->notes = e.getStringAttribute ("notes");
         patch->instantSilence = e.getBoolAttribute ("instant");
+        patch->seqFollow = e.getBoolAttribute ("seqFollow");
         patch->track = e.getStringAttribute ("track");
         patch->trackDb = (float) e.getDoubleAttribute ("trackDb");
         patch->trackLoop = e.getBoolAttribute ("trackLoop");
@@ -426,6 +430,8 @@ struct Loader : std::enable_shared_from_this<Loader>
                 s->seq.bars = juce::jlimit (1, 16, q->getIntAttribute ("bars", 2));
                 s->seq.beatsPerBar = juce::jlimit (1, 12, q->getIntAttribute ("beats", 4));
                 s->seq.noteMode = q->getBoolAttribute ("notes");
+                s->seq.muted = q->getBoolAttribute ("mute");
+                s->seq.quantize = juce::jlimit (0, seqPpq, q->getIntAttribute ("quantize", seqPpq / 4));
                 std::vector<DrumHit> hits;
                 for (auto& item : juce::StringArray::fromTokens (q->getStringAttribute ("hits"), ",", {}))
                 {

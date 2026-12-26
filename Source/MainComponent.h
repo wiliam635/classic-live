@@ -37,6 +37,8 @@ public:
     int outputCount() const;
     void showDrumMap (Strip&, juce::Component& anchor);
     void showRoll (Strip&);
+    void showTracks();
+    void sequencerControl (const juce::String& target);
     void rollMenu (juce::Component& anchor);
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
@@ -156,7 +158,7 @@ private:
     std::unique_ptr<VSView> vsView;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
-    std::unique_ptr<juce::DocumentWindow> tunerWindow, rollWindow;
+    std::unique_ptr<juce::DocumentWindow> tunerWindow, rollWindow, tracksWindow;
 
     juce::Rectangle<int> displayArea, sidebarArea, statusArea, meterArea, snapshotArea, rangesArea;
 };

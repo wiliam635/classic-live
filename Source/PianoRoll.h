@@ -31,19 +31,81 @@ public:
 };
 
 //==============================================================================
+// Comandos do sequenciador (botões das telas e controle MIDI).
+inline void seqToggle (Strip& strip)
+{
+    auto& seq = strip.seq;
+    if (seq.running.load()) { seq.running = false; seq.recording = false; return; }
+    seq.countIn = false;
+    seq.restart = true;
+    seq.running = true;
+}
+
+// Só uma trilha grava de cada vez. Parada, ela começa com um compasso de contagem.
+inline void seqRecord (Engine& engine, Strip& strip, bool on)
+{
+    auto& seq = strip.seq;
+    if (! on) { seq.recording = false; return; }
+    for (auto* patch : engine.concert->everyPatch())
+        for (auto& other : patch->strips)
+            other->seq.recording = false;
+    if (! seq.running.load())
+    {
+        seq.countIn = true;
+        seq.restart = true;
+        seq.running = true;
+    }
+    seq.recording = true;
+}
+
+inline void seqClear (Strip& strip)
+{
+    strip.seq.edit ([] (std::vector<DrumHit>& h) { h.clear(); });
+    ++strip.seq.revision;
+}
+
+inline void seqToggleAll (Engine& engine)
+{
+    std::vector<Strip*> all;
+    bool any = false;
+    for (auto* patch : { engine.activePatch(), engine.concert->global.get() })
+        if (patch != nullptr)
+            for (auto& strip : patch->strips)
+            {
+                all.push_back (strip.get());
+                any = any || strip->seq.running.load();
+            }
+    for (auto* strip : all)
+        if (any) { strip->seq.running = false; strip->seq.recording = false; }
+        else if (! strip->seq.empty()) seqToggle (*strip);
+}
+
+//==============================================================================
 // Piano roll de bateria: uma linha por peça, uma coluna por passo da grade.
 class DrumRollPanel : public juce::Component, private juce::Timer
 {
 public:
     DrumRollPanel (Engine& e, Strip& s) : engine (e), strip (s)
     {
+        strip.seq.drain();
+        shownRevision = strip.seq.revision.load();
         hits = strip.seq.copy();
         if (strip.seq.noteMode.load()) selectedNote = hits.empty() ? 60 : hits.front().note;
         buildLanes();
 
         play.setClickingTogglesState (false);
-        play.onClick = [this] { strip.seq.running = ! strip.seq.running.load(); refreshButtons(); };
+        play.onClick = [this] { seqToggle (strip); refreshButtons(); };
         addAndMakeVisible (play);
+        record.setButtonText (U ("● Gravar"));
+        record.setTooltip (U ("Grava o que você tocar, por cima do que já está escrito, ajustado à grade escolhida"));
+        record.onClick = [this]
+        {
+            const bool on = ! strip.seq.recording.load();
+            if (on) { syncRecorded(); remember(); strip.seq.quantize = snapTicks(); }
+            seqRecord (engine, strip, on);
+            refreshButtons();
+        };
+        addAndMakeVisible (record);
 
         modeBox.addItemList ({ "Bateria", "Notas" }, 1);
         modeBox.setSelectedItemIndex (strip.seq.noteMode.load() ? 1 : 0, juce::dontSendNotification);
@@ -70,7 +132,7 @@ public:
         addAndMakeVisible (beats);
         grid.addItemList ({ "Grade 1/4", "Grade 1/8", "Grade 1/16", "Grade 1/32", "Grade 1/8 tercina", "Grade 1/16 tercina" }, 1);
         grid.setSelectedItemIndex (2, juce::dontSendNotification);
-        grid.onChange = [this] { roll.repaint(); velocity.repaint(); };
+        grid.onChange = [this] { strip.seq.quantize = snapTicks(); roll.repaint(); velocity.repaint(); };
         addAndMakeVisible (grid);
 
         for (auto* b : { &templates, &undo, &clear, &doubleIt, &importMidi, &exportMidi })
@@ -102,7 +164,7 @@ public:
         addAndMakeVisible (viewport);
         addAndMakeVisible (velocity);
 
-        setSize (940, 600);
+        setSize (1040, 600);
         refreshButtons();
         layoutRoll();
         scrollToNotes();
@@ -116,6 +178,8 @@ public:
         auto area = getLocalBounds().reduced (10);
         auto top = area.removeFromTop (28);
         play.setBounds (top.removeFromLeft (90));
+        top.removeFromLeft (6);
+        record.setBounds (top.removeFromLeft (90));
         top.removeFromLeft (8);
         modeBox.setBounds (top.removeFromLeft (92));
         top.removeFromLeft (6);
@@ -191,11 +255,12 @@ private:
     std::vector<DrumHit> hits;
     std::vector<std::vector<DrumHit>> undoStack;
     std::vector<Lane> lanes;
-    int selectedNote = 38;
+    int selectedNote = 38, shownRevision = 0;
+    bool shownRecording = false;
     int newVelocity = 100;
     float lastPlay = -2.0f;
 
-    juce::TextButton play, templates, undo, clear, doubleIt, importMidi, exportMidi;
+    juce::TextButton record, play, templates, undo, clear, doubleIt, importMidi, exportMidi;
     juce::ComboBox bars, beats, grid, modeBox;
     juce::Label hint;
     juce::Viewport viewport;
@@ -257,8 +322,22 @@ private:
         beats.setSelectedId (strip.seq.beatsPerBar.load(), juce::dontSendNotification);
     }
 
+    // notas que a gravação (ou o controle MIDI) mudou no padrão
+    void syncRecorded()
+    {
+        strip.seq.drain();
+        if (const int r = strip.seq.revision.load(); r != shownRevision)
+        {
+            shownRevision = r;
+            hits = strip.seq.copy();
+            buildLanes();
+            layoutRoll();
+        }
+    }
+
     void refreshButtons()
     {
+        record.setColour (juce::TextButton::buttonColourId, strip.seq.recording.load() ? colours::red.darker (0.2f) : colours::raised);
         const bool on = strip.seq.running.load();
         play.setButtonText (on ? U ("■ Parar") : U ("▶ Tocar"));
         play.setColour (juce::TextButton::buttonColourId, on ? colours::green.darker (0.5f) : colours::raised);
@@ -374,6 +453,7 @@ private:
     //--------------------------------------------------------------------------
     void rollMouse (const juce::MouseEvent& e, bool down)
     {
+        if (down) syncRecorded();
         const double ppt = pixelsPerTick (roll.getWidth());
         const int snap = snapTicks();
         const int lane = e.y / rowH();
@@ -468,6 +548,7 @@ private:
 
     void velocityMouse (const juce::MouseEvent& e)
     {
+        syncRecorded();
         const double ppt = pixelsPerTick (velocity.getWidth());
         const double tick = (e.x - labelWidth) / ppt;
         int best = -1;
@@ -614,8 +695,13 @@ private:
     void timerCallback() override
     {
         const float pos = strip.seq.playBeat.load();
+        syncRecorded();
         const bool on = strip.seq.running.load();
-        if (on != (play.getButtonText() == U ("■ Parar"))) refreshButtons();
+        if (on != (play.getButtonText() == U ("■ Parar")) || strip.seq.recording.load() != shownRecording)
+        {
+            shownRecording = strip.seq.recording.load();
+            refreshButtons();
+        }
         if (pos != lastPlay) { lastPlay = pos; if (on || pos >= 0.0f) roll.repaint(); }
     }
 };

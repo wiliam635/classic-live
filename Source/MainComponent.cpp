@@ -1,6 +1,6 @@
 #include "Views.h"
 #include "Panels.h"
-#include "PianoRoll.h"
+#include "Tracks.h"
 #include "VSView.h"
 
 namespace cl
@@ -426,8 +426,35 @@ void MainComponent::rollMenu (juce::Component& anchorComp)
     };
     add (engine.activePatch(), {});
     add (engine.concert->global.get(), U ("Concerto: "));
+    menu.addSeparator();
+    menu.addItem (U ("Todas as trilhas…"), [safe] { if (safe != nullptr) safe->showTracks(); });
     if (count == 0) menu.addItem (U ("Crie um canal de instrumento no modo Palco"), false, false, [] {});
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
+}
+
+void MainComponent::showTracks()
+{
+    auto* panel = new TracksPanel (engine);
+    panel->onEdit = [this] (Strip& s) { showRoll (s); };
+    panel->onMidiMenu = [this] (juce::Component& c, const juce::String& target) { showMidiMenu (c, target); };
+    tracksWindow.reset();
+    showTool (tracksWindow, U ("Trilhas do sequenciador"), panel);
+}
+
+// Alvos "seq…": o número é a posição do canal; "g" = canal do concerto.
+void MainComponent::sequencerControl (const juce::String& target)
+{
+    if (target == "seqall") { seqToggleAll (engine); return; }
+    auto* patch = target.startsWith ("g") ? engine.concert->global.get() : engine.activePatch();
+    const int index = target.retainCharacters ("0123456789").getIntValue();
+    if (patch == nullptr || index >= (int) patch->strips.size()) return;
+    auto& strip = *patch->strips[(size_t) index];
+    if (strip.isAudio || strip.isAux) return;
+    if (target.contains ("play"))       seqToggle (strip);
+    else if (target.contains ("rec"))   seqRecord (engine, strip, ! strip.seq.recording.load());
+    else if (target.contains ("mute"))  strip.seq.muted = ! strip.seq.muted.load();
+    else if (target.contains ("solo"))  strip.seq.solo = ! strip.seq.solo.load();
+    else if (target.contains ("clear")) seqClear (strip);
 }
 
 void MainComponent::showRoll (Strip& strip)
@@ -452,6 +479,7 @@ void MainComponent::showPanel (std::unique_ptr<juce::Component> content, juce::C
 void MainComponent::closePanel()
 {
     rollWindow.reset();
+    tracksWindow.reset();
     if (panelBox != nullptr)
     {
         panelBox->setVisible (false);
@@ -579,6 +607,9 @@ void MainComponent::install (std::unique_ptr<Concert> concert, int index, double
     auto all = engine.concert->allPatches();
     if (! all.empty())
         engine.activate (all[(size_t) juce::jlimit (0, (int) all.size() - 1, index)]);
+    for (auto* patch : engine.concert->everyPatch())        // abrir um concerto não dispara as sequências
+        for (auto& strip : patch->strips)
+            strip->seq.running = false;
     engine.transport.stop();
     syncTrack (false);
     refresh();
@@ -710,6 +741,7 @@ void MainComponent::modify (std::function<void()> change)
 void MainComponent::closeEditors()
 {
     rollWindow.reset();
+    tracksWindow.reset();
     for (auto* patch : engine.concert->everyPatch())
         for (auto& strip : patch->strips)
             for (auto& slot : strip->slots)
@@ -1160,6 +1192,7 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
         menu.addItem (strip.arpSettings.on ? U ("Arpejador… (ligado)") : U ("Arpejador…"),
                       [this, s, anchorComp = &anchorComp] { showPanel (std::make_unique<ArpPanel> (*s), *anchorComp); });
         menu.addItem (U ("Piano roll…"), [this, s] { showRoll (*s); });
+        menu.addItem (U ("Trilhas do sequenciador…"), [this] { showTracks(); });
         menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
     }
 
@@ -1297,6 +1330,7 @@ void MainComponent::applyController (int cc, int value)
         const float db = juce::jmap (std::sqrt (juce::jlimit (0.0f, 1.0f, amount)), -60.0f, 6.0f);
         const int i = t.retainCharacters ("0123456789").getIntValue();
 
+        if (t.contains ("seq")) { if (rising) sequencerControl (t); continue; }
         if (t.startsWith ("snap")) { if (rising) recallSnapshot (i); continue; }
         if (t == "lock") { if (rising) { engine.patchLock = ! engine.patchLock; updateTopControls(); } continue; }
 
@@ -1385,6 +1419,7 @@ void MainComponent::mainMenu()
     juce::PopupMenu menu;
     menu.addSubMenu ("Concerto", fileItems());
     menu.addSubMenu ("Ferramentas", toolsItems());
+    menu.addItem (U ("Trilhas do sequenciador…"), [this] { showTracks(); });
     menu.addSeparator();
     menu.addItem (U ("Áudio e MIDI…"), [this] { showAudioSettings(); });
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (menuButton));
@@ -1853,6 +1888,11 @@ void MainComponent::handleNoteOff (juce::MidiKeyboardState*, int channel, int no
 
 void MainComponent::timerCallback()
 {
+    // notas gravadas passam para o padrão mesmo com as janelas fechadas
+    for (auto* patch : engine.concert->everyPatch())
+        for (auto& strip : patch->strips)
+            strip->seq.drain();
+
     // tela de espera durante carregamentos (bloqueia cliques)
     if (loading)
     {

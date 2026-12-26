@@ -74,6 +74,7 @@ struct Patch
 {
     juce::String name { "Novo patch" };
     double bpm = 0.0;            // 0 = mantém o andamento atual
+    std::atomic<bool> seqFollow { false };    // as sequências começam e param junto com o patch
     std::vector<std::unique_ptr<Strip>> strips;
     int program = -1, bank = -1;          // -1 = pela ordem da lista / qualquer banco
     std::atomic<int> transpose { 0 };
@@ -238,6 +239,7 @@ private:
 
     double rate = 44100.0;
     int maxBlock = 512;
+    bool seqSoloing = false, seqRecording = false;   // thread de áudio
     juce::AudioBuffer<float> mix, stripBuffer, trackBuffer, direct, clickBuffer;
     std::array<juce::AudioBuffer<float>, numAux> auxBus;
 

@@ -251,6 +251,8 @@ struct DrumHit
 {
     int tick = 0, note = 36, velocity = 100;
     int length = 0;          // ticks; 0 = golpe curto (bateria)
+    double notBefore = 0.0;  // só em nota recém-gravada: não repetir na mesma passada (não é salvo)
+    int epoch = -1;
     bool operator== (const DrumHit& o) const { return tick == o.tick && note == o.note; }
 };
 
@@ -260,6 +262,11 @@ public:
     std::atomic<bool> running { false };
     std::atomic<bool> noteMode { false };       // tela: false = peças de bateria, true = notas com duração
     std::atomic<int> bars { 2 }, beatsPerBar { 4 };
+    std::atomic<bool> recording { false };      // gravando o que se toca
+    std::atomic<bool> muted { false }, solo { false };
+    std::atomic<bool> restart { false }, countIn { false };   // entrar de novo no próximo compasso / com um de contagem
+    std::atomic<int> quantize { seqPpq / 4 };   // ticks; 0 = sem quantizar
+    std::atomic<int> revision { 0 };            // muda quando a gravação acrescenta notas
     std::atomic<float> playBeat { -1.0f };      // posição dentro do padrão, em tempos (para a tela); -1 = parado
 
     // Edição (thread de mensagens). O áudio só lê com tryLock.
@@ -271,11 +278,13 @@ public:
 
     // Gera as notas do bloco em `out` (canal `channel`). Começa no próximo compasso do metrônomo
     // ou, com a música do modo VS tocando (`song`), no próximo compasso da música.
-    void process (juce::MidiBuffer& out, int n, double beatStart, double bps, int channel, bool song = false)
+    void process (juce::MidiBuffer& out, int n, double beatStart, double bps, int channel, bool song = false,
+                  bool play = true, bool silent = false)
     {
         const double b1 = beatStart + n * bps;
-        if (! running.load())
+        if (! running.load() || ! play)
         {
+            if (! running.load()) recording = false;
             if (wasRunning)
             {
                 for (int i = 0; i < pendingCount; ++i)
@@ -289,7 +298,7 @@ public:
         const double perBar = (double) juce::jmax (1, beatsPerBar.load());
         const double length = juce::jmax (1.0, lengthBeats());
         // a música pulou (voltar ao início, tocar de novo) ou a referência de tempo mudou: entra de novo num compasso
-        if (wasRunning && (song != inSong || std::abs (beatStart - expectedStart) > 0.75))
+        if (restart.exchange (false) || (wasRunning && (song != inSong || std::abs (beatStart - expectedStart) > 0.75)))
         {
             for (int i = 0; i < pendingCount; ++i)
                 out.addEvent (juce::MidiMessage::noteOff (pending[(size_t) i].channel, pending[(size_t) i].note), 0);
@@ -300,8 +309,9 @@ public:
         expectedStart = b1;
         if (! wasRunning)
         {
-            startBeat = std::ceil (beatStart / perBar - 1e-9) * perBar;
+            startBeat = std::ceil (beatStart / perBar - 1e-9) * perBar + (countIn.exchange (false) ? perBar : 0.0);
             wasRunning = true;
+            ++epoch;
         }
 
         // notas que terminam neste bloco
@@ -328,7 +338,8 @@ public:
             for (const auto& hit : hits)
             {
                 const double t = (double) cycle * length + (double) hit.tick / seqPpq;
-                if (t < from || t >= rel1 || hit.tick >= (int) (length * seqPpq)) continue;
+                if (t < from || t >= rel1 || hit.tick >= (int) (length * seqPpq) || silent) continue;
+                if (hit.epoch == epoch && startBeat + t <= hit.notBefore) continue;
                 const int at = juce::jlimit (0, n - 1, (int) std::ceil ((t - rel0) / bps));
                 for (int i = 0; i < pendingCount; ++i)      // mesma nota ainda soando: solta antes
                     if (pending[(size_t) i].note == hit.note)
@@ -343,6 +354,56 @@ public:
             }
     }
 
+    // Gravação (thread de áudio, depois de process()): as notas tocadas viram notas do padrão ao soltar a tecla.
+    bool hasOpen() const { return openCount > 0; }
+
+    void capture (const juce::MidiBuffer& in, int n, double beatStart, double bps, int shift,
+                  int keyLow, int keyHigh, int velLow, int velHigh, int channel)
+    {
+        if (! recording.load() || ! running.load() || ! wasRunning)
+        {
+            for (int i = 0; i < 128 && openCount > 0; ++i)
+                if (open[(size_t) i].down) finish (i, beatStart);
+            return;
+        }
+        for (const auto meta : in)
+        {
+            const auto m = meta.getMessage();
+            if (! m.isNoteOn() && ! m.isNoteOff()) continue;
+            if (channel != 0 && m.getChannel() != channel) continue;
+            const int note = m.getNoteNumber();
+            const double at = beatStart + juce::jlimit (0, n - 1, meta.samplePosition) * bps;
+            auto& o = open[(size_t) note];
+            if (o.down) finish (note, at);
+            if (! m.isNoteOn()) continue;
+            const int velocity = m.getVelocity(), stored = note + shift;
+            // um pouco antes do "1" ainda vale como o "1"
+            if (note < keyLow || note > keyHigh || velocity < velLow || velocity > velHigh
+                || stored < 0 || stored > 127 || at - startBeat < -0.25) continue;
+            o = { true, at, velocity, stored };
+            ++openCount;
+        }
+    }
+
+    // Thread de mensagens: passa as notas gravadas para o padrão.
+    bool drain()
+    {
+        const int ready = fifo.getNumReady();
+        if (ready == 0) return false;
+        {
+            const juce::SpinLock::ScopedLockType sl (lock);
+            const auto scope = fifo.read (ready);
+            scope.forEach ([this] (int index)
+            {
+                const auto& h = queue[(size_t) index];
+                hits.erase (std::remove (hits.begin(), hits.end(), h), hits.end());
+                hits.push_back (h);
+            });
+        }
+        ++revision;
+        return true;
+    }
+
 private:
     struct Pending { int note = 0, channel = 1; double offBeat = 0.0; };
 
@@ -350,7 +411,35 @@ private:
     std::vector<DrumHit> hits;
     std::array<Pending, 128> pending {};
     int pendingCount = 0;
+    struct Open { bool down = false; double beat = 0.0; int velocity = 100, note = 60; };
+    std::array<Open, 128> open {};
+    int openCount = 0, epoch = 0;
+    juce::AbstractFifo fifo { 512 };
+    std::array<DrumHit, 512> queue {};
     bool wasRunning = false, inSong = false;
+
+    void finish (int key, double offBeat)
+    {
+        auto& o = open[(size_t) key];
+        o.down = false;
+        --openCount;
+        const double total = juce::jmax (1.0, lengthBeats()) * seqPpq;
+        const int q = quantize.load();
+        const double rel = juce::jmax (0.0, (o.beat - startBeat) * seqPpq);
+        const auto tick = q > 0 ? (juce::int64) std::llround (rel / q) * q : (juce::int64) std::llround (rel);
+        int length = 0;
+        if (noteMode.load())
+        {
+            const double held = (offBeat - o.beat) * seqPpq;
+            length = q > 0 ? juce::jmax (1, juce::roundToInt (held / q)) * q : juce::jmax (30, juce::roundToInt (held));
+            length = juce::jmin (length, (int) total);
+        }
+        DrumHit hit { (int) (tick % (juce::int64) total), o.note, o.velocity, length };
+        hit.notBefore = startBeat + (double) tick / seqPpq + 0.001;
+        hit.epoch = epoch;
+        const auto scope = fifo.write (1);
+        scope.forEach ([this, &hit] (int index) { queue[(size_t) index] = hit; });
+    }
     double startBeat = 0.0, expectedStart = 0.0;
 };
 

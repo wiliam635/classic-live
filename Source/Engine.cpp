@@ -163,6 +163,15 @@ void Engine::activate (Patch* next)
         if (next->beats > 0) beatsPerBar = next->beats;
         next->cutting = false;
     }
+    if (previous != nullptr)
+        for (auto& strip : previous->strips)
+        {
+            strip->seq.recording = false;
+            if (previous->seqFollow) strip->seq.running = false;
+        }
+    if (next != nullptr && next->seqFollow)
+        for (auto& strip : next->strips)
+            if (! strip->seq.empty()) { strip->seq.restart = true; strip->seq.running = true; }
     active = next;
     sendControllerState = true;
 }
@@ -388,6 +397,15 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     };
 
     auto* current = active.load();
+    seqSoloing = seqRecording = false;
+    for (auto* patch : { current, concert->global.get() })
+        if (patch != nullptr)
+            for (auto& strip : patch->strips)
+            {
+                if (doPanic) strip->seq.running = false, strip->seq.recording = false;
+                seqSoloing = seqSoloing || strip->seq.solo.load();
+                seqRecording = seqRecording || strip->seq.recording.load();
+            }
     if (doPanic)
     {
         if (current != nullptr) silence (*current);
@@ -458,7 +476,7 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     {
         const double next = beatPosition + beatsPerSample;
         const bool beat = followSong ? i == songBeatAt : std::floor (next) != std::floor (beatPosition);
-        if (metronome && beat)
+        if ((metronome || seqRecording) && beat)
         {
             const auto number = followSong ? (juce::int64) songBeat : (juce::int64) std::floor (next);
             clickEnv = 0.4f;
@@ -680,14 +698,29 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
             else
                 routeMidi (strip, mode, shift, midi, strip.midi);
         }
-        if (mode != Mode::ringing && ! patch.cutting && (strip.seq.running.load() || strip.seq.active()))
         {
-            strip.seqMidi.clear();
-            strip.seq.process (strip.seqMidi, n, gridStart, gridPerSample, juce::jmax (1, strip.midiChannel.load()), gridSong);
-            if (! strip.seqMidi.isEmpty())
+            const bool play = mode != Mode::ringing && ! patch.cutting;
+            auto& seq = strip.seq;
+            if ((play && seq.running.load()) || seq.active())
             {
-                routeMidi (strip, mode, 0, strip.seqMidi, strip.seqRouted, true);
-                strip.midi.addEvents (strip.seqRouted, 0, n, 0);
+                strip.seqMidi.clear();
+                const bool silent = seq.muted.load() || (seqSoloing && ! seq.solo.load());
+                seq.process (strip.seqMidi, n, gridStart, gridPerSample, juce::jmax (1, strip.midiChannel.load()),
+                             gridSong, play, silent);
+                if (! strip.seqMidi.isEmpty())
+                {
+                    routeMidi (strip, mode, 0, strip.seqMidi, strip.seqRouted, true);
+                    strip.midi.addEvents (strip.seqRouted, 0, n, 0);
+                }
+            }
+            if (play && (seq.recording.load() || seq.hasOpen()))
+            {
+                // grava o que se ouve: depois do arpejador e com a transposição do patch
+                const bool arp = strip.arpSettings.on;
+                const int shift = mode == Mode::global ? 0 : patch.transpose.load() + patch.keyShift();
+                seq.capture (arp ? strip.arpMidi : midi, n, gridStart, gridPerSample, shift,
+                             arp ? 0 : strip.keyLow.load(), arp ? 127 : strip.keyHigh.load(),
+                             arp ? 1 : strip.velLow.load(), arp ? 127 : strip.velHigh.load(), strip.midiChannel.load());
             }
         }
         if (const int preview = strip.previewNote.exchange (-1); preview >= 0 && mode != Mode::ringing)
