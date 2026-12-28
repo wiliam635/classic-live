@@ -66,6 +66,15 @@ public:
         rollButton.setTooltip (U ("Escreve uma sequência de notas para um instrumento, em sincronia com a música (entra no próximo compasso)"));
         halfButton.setTooltip (U ("O BPM saiu o dobro do certo"));
         doubleButton.setTooltip (U ("O BPM saiu a metade do certo"));
+        button (prevMarkButton, U ("◀"), [this] { jumpMarker (-1); });
+        button (nextMarkButton, U ("▶"), [this] { jumpMarker (1); });
+        button (addMarkButton, U ("+ Marcação ▾"), [this] { addMarkerMenu(); });
+        prevMarkButton.target = "vsprev";
+        nextMarkButton.target = "vsnext";
+        prevMarkButton.setTooltip (U ("Voltar para a marcação anterior"));
+        nextMarkButton.setTooltip (U ("Pular para a próxima marcação"));
+        addMarkButton.setTooltip (U ("Marca o começo de uma parte no ponto onde a música está (encaixa no compasso)"));
+        addAndMakeVisible (sections);
         playButton.target = "play";
         stopButton.target = "vsstop";
         addAndMakeVisible (ruler);
@@ -114,6 +123,21 @@ public:
         const auto failed = engine.multitrack.load (*songs[(size_t) index]);
         message = failed.isEmpty() ? juce::String() : U ("Faixas não encontradas: ") + failed.joinIntoString (", ");
         refresh();
+    }
+
+    // Pula para o começo da parte anterior ou seguinte.
+    void jumpMarker (int direction)
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr || song->markers.empty()) return;
+        const double position = engine.multitrack.getPosition();
+        const int now = song->sectionAt (position);
+        int target = now + direction;
+        // voltar no meio de uma parte vai primeiro para o começo dela
+        if (direction < 0 && now >= 0 && position - song->markers[(size_t) now].time > 1.5) target = now;
+        if (target >= (int) song->markers.size()) return;
+        engine.multitrack.seek (target < 0 ? 0.0 : song->markers[(size_t) target].time);
+        sectionsChanged();
     }
 
     void toggle()
@@ -177,9 +201,24 @@ public:
             g.drawText (beatJob != nullptr ? U ("BPM…") : bpm > 0 ? juce::String (bpm, 1) + " BPM" : U ("BPM —"),
                         stopButton.getRight() + 12, stopButton.getY(), 134, stopButton.getHeight(), juce::Justification::centredLeft);
         }
-        g.setColour (colours::amber);
-        g.setFont (font (13.0f));
-        g.drawText (message, 276, 94, getWidth() - 290, 18, juce::Justification::left);
+        // onde a música está e o que vem em seguida
+        const auto section = song != nullptr ? song->sectionText (engine.multitrack.getPosition(), engine.beatsPerBar.load())
+                                             : juce::String();
+        if (section.isNotEmpty() && (message.isEmpty() || engine.multitrack.isPlaying()))
+        {
+            const int now = song->sectionAt (engine.multitrack.getPosition());
+            g.setColour (now < 0 ? colours::dim : sectionColour (song->markers[(size_t) now].name));
+            g.fillRoundedRectangle ((float) infoRow.getX(), (float) infoRow.getY() + 4.0f, 6.0f, (float) infoRow.getHeight() - 8.0f, 2.0f);
+            g.setColour (colours::text);
+            g.setFont (font (22.0f, true));
+            g.drawText (section, infoRow.withTrimmedLeft (14), juce::Justification::centredLeft);
+        }
+        else
+        {
+            g.setColour (colours::amber);
+            g.setFont (font (13.0f));
+            g.drawText (message, infoRow, juce::Justification::centredLeft);
+        }
     }
 
     void resized() override
@@ -212,11 +251,22 @@ public:
         accentButton.setBounds (transport.removeFromLeft (90));
         transport.removeFromLeft (8);
         rollButton.setBounds (transport.removeFromLeft (130));
-        area.removeFromTop (22);
+        area.removeFromTop (4);
+        infoRow = area.removeFromTop (32);
+        addMarkButton.setBounds (infoRow.removeFromRight (130).reduced (0, 3));
+        infoRow.removeFromRight (6);
+        nextMarkButton.setBounds (infoRow.removeFromRight (36).reduced (0, 3));
+        infoRow.removeFromRight (4);
+        prevMarkButton.setBounds (infoRow.removeFromRight (36).reduced (0, 3));
+        infoRow.removeFromRight (10);
+        area.removeFromTop (4);
+        auto marks = area.removeFromTop (24);
+        area.removeFromTop (2);
         auto top = area.removeFromTop (24);
         area.removeFromBottom (10);
         view.setBounds (area);
         ruler.setBounds (top.withTrimmedLeft (Lane::meterWidth).withTrimmedRight (Lane::panelWidth + view.getScrollBarThickness()));
+        sections.setBounds (marks.withTrimmedLeft (Lane::meterWidth).withTrimmedRight (Lane::panelWidth + view.getScrollBarThickness()));
         layoutLanes();
     }
 
@@ -238,6 +288,190 @@ private:
     {
         return juce::String ((int) s / 60) + ":" + juce::String ((int) s % 60).paddedLeft ('0', 2);
     }
+
+    // ---- marcações ----
+    void sectionsChanged()
+    {
+        sections.repaint();
+        repaintLanes();
+        repaint();
+    }
+
+    void addMarker (double time, const juce::String& name)
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr || name.trim().isEmpty()) return;
+        for (auto& m : song->markers)
+            if (std::abs (m.time - time) < 0.25) { m.name = name.trim(); sectionsChanged(); return; }
+        song->markers.push_back ({ time, name.trim() });
+        song->sortMarkers();
+        sectionsChanged();
+    }
+
+    void askName (const juce::String& title, const juce::String& current, std::function<void (juce::String)> done)
+    {
+        auto* box = new juce::AlertWindow (title, {}, juce::MessageBoxIconType::NoIcon, this);
+        box->addTextEditor ("name", current);
+        box->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        box->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        box->enterModalState (true, juce::ModalCallbackFunction::create ([box, done] (int result)
+        {
+            if (result == 1) done (box->getTextEditorContents ("name"));
+        }), true);
+    }
+
+    static juce::StringArray sectionNames()
+    {
+        return { "Intro", "Verso 1", "Verso 2", U ("Pré-refrão"), U ("Refrão"), "Ponte", "Solo", "Instrumental", "Tag", "Final" };
+    }
+
+    void addMarkerMenu()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        // o instante é o do clique no botão, não o da escolha no menu
+        const double time = song->nearestBar (engine.multitrack.getPosition(), engine.beatsPerBar.load());
+        juce::Component::SafePointer<VSView> safe (this);
+        const auto* asked = song;
+        auto add = [safe, asked, time] (const juce::String& name)
+        {
+            if (safe != nullptr && safe->engine.multitrack.song() == asked) safe->addMarker (time, name);
+        };
+        juce::PopupMenu menu;
+        menu.addSectionHeader (U ("Marcar em ") + clockText (time));
+        for (const auto& name : sectionNames())
+            menu.addItem (name, [add, name] { add (name); });
+        menu.addSeparator();
+        menu.addItem (U ("Outro nome…"), [safe, add] { if (safe != nullptr) safe->askName (U ("Nome da marcação"), {}, add); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (addMarkButton));
+    }
+
+    void markerMenu (int index)
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr || ! juce::isPositiveAndBelow (index, (int) song->markers.size())) return;
+        juce::Component::SafePointer<VSView> safe (this);
+        const auto* asked = song;
+        // a música pode ter mudado enquanto o menu estava aberto
+        auto change = [safe, asked, index] (std::function<void (Song&)> edit)
+        {
+            if (safe == nullptr) return;
+            auto* current = safe->engine.multitrack.song();
+            if (current != asked || ! juce::isPositiveAndBelow (index, (int) current->markers.size())) return;
+            edit (*current);
+            current->sortMarkers();
+            safe->sectionsChanged();
+        };
+        auto rename = [change, index] (const juce::String& name)
+        {
+            if (name.trim().isNotEmpty()) change ([index, name] (Song& s) { s.markers[(size_t) index].name = name.trim(); });
+        };
+        juce::PopupMenu names;
+        for (const auto& name : sectionNames())
+            names.addItem (name, [rename, name] { rename (name); });
+        const auto current = song->markers[(size_t) index].name;
+        const double here = song->nearestBar (engine.multitrack.getPosition(), engine.beatsPerBar.load());
+        juce::PopupMenu menu;
+        menu.addSubMenu ("Trocar por", names);
+        menu.addItem (U ("Renomear…"), [safe, rename, current] { if (safe != nullptr) safe->askName (U ("Nome da marcação"), current, rename); });
+        menu.addItem (U ("Mover para o cursor (") + clockText (here) + ")",
+                      [change, index, here] { change ([index, here] (Song& s) { s.markers[(size_t) index].time = here; }); });
+        menu.addSeparator();
+        menu.addItem (U ("Excluir marcação"), [change, index] { change ([index] (Song& s) { s.markers.erase (s.markers.begin() + index); }); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
+    }
+
+    // Faixa com os blocos das partes: clicar pula para a parte, arrastar a divisa a move,
+    // clique direito edita.
+    struct Sections : juce::Component
+    {
+        explicit Sections (VSView& v) : owner (v) {}
+
+        int xOf (double time) const
+        {
+            const double length = owner.engine.multitrack.getLength();
+            return length > 0 ? juce::roundToInt (time / length * getWidth()) : 0;
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (colours::display);
+            auto* song = owner.engine.multitrack.song();
+            const double length = owner.engine.multitrack.getLength();
+            if (song == nullptr || length <= 0) return;
+            g.setFont (font (12.0f, true));
+            if (song->markers.empty())
+            {
+                g.setColour (colours::dim);
+                g.drawText (U ("Sem marcações: toque a música e use “+ Marcação” no começo de cada parte"),
+                            getLocalBounds().reduced (8, 0), juce::Justification::centredLeft);
+                return;
+            }
+            const int now = song->sectionAt (owner.engine.multitrack.getPosition());
+            for (int i = 0; i < (int) song->markers.size(); ++i)
+            {
+                const auto& m = song->markers[(size_t) i];
+                const int left = xOf (m.time);
+                const int right = i + 1 < (int) song->markers.size() ? xOf (song->markers[(size_t) i + 1].time) : getWidth();
+                const juce::Rectangle<int> block (left, 0, juce::jmax (3, right - left - 1), getHeight());
+                g.setColour (sectionColour (m.name).withMultipliedBrightness (i == now ? 1.15f : 0.6f));
+                g.fillRect (block);
+                if (i == now)
+                {
+                    g.setColour (juce::Colours::white);
+                    g.drawRect (block, 2);
+                }
+                g.setColour (juce::Colours::white);
+                g.drawText (m.name, block.reduced (5, 0), juce::Justification::centredLeft);
+            }
+        }
+
+        int edgeAt (int x) const
+        {
+            if (auto* song = owner.engine.multitrack.song())
+                for (int i = 0; i < (int) song->markers.size(); ++i)
+                    if (std::abs (x - xOf (song->markers[(size_t) i].time)) <= 4) return i;
+            return -1;
+        }
+
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            setMouseCursor (edgeAt (e.x) >= 0 ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            dragging = -1;
+            auto* song = owner.engine.multitrack.song();
+            const double length = owner.engine.multitrack.getLength();
+            if (song == nullptr || length <= 0) return;
+            const int edge = edgeAt (e.x);
+            const int block = edge >= 0 ? edge : song->sectionAt (e.x / (double) getWidth() * length);
+            if (e.mods.isPopupMenu()) { owner.markerMenu (block); return; }
+            if (edge >= 0) { dragging = edge; return; }
+            owner.engine.multitrack.seek (block >= 0 ? song->markers[(size_t) block].time : 0.0);
+            owner.sectionsChanged();
+            owner.moveCursor();
+        }
+
+        // a divisa anda de compasso em compasso, sem passar das vizinhas
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            auto* song = owner.engine.multitrack.song();
+            const double length = owner.engine.multitrack.getLength();
+            if (dragging < 0 || song == nullptr || dragging >= (int) song->markers.size() || length <= 0) return;
+            const double time = song->nearestBar (juce::jlimit (0.0, length, e.x / (double) getWidth() * length),
+                                                  owner.engine.beatsPerBar.load());
+            const bool afterPrevious = dragging == 0 || time > song->markers[(size_t) dragging - 1].time + 0.1;
+            const bool beforeNext = dragging + 1 >= (int) song->markers.size() || time < song->markers[(size_t) dragging + 1].time - 0.1;
+            if (! afterPrevious || ! beforeNext) return;
+            song->markers[(size_t) dragging].time = time;
+            owner.sectionsChanged();
+        }
+
+        VSView& owner;
+        int dragging = -1;
+    };
 
     // Régua de tempo: clicar ou arrastar muda a posição.
     struct Ruler : juce::Component
@@ -353,6 +587,18 @@ private:
             bool anySolo = false;
             for (auto* lane : owner.lanes) anySolo = anySolo || lane->info.solo;
             return ! info.mute && (! anySolo || info.solo);
+        }
+
+        // divisas das partes por cima das ondas
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            auto* song = owner.engine.multitrack.song();
+            const double length = owner.engine.multitrack.getLength();
+            if (song == nullptr || length <= 0) return;
+            const auto area = wave();
+            g.setColour (juce::Colours::white.withAlpha (0.45f));
+            for (auto& m : song->markers)
+                g.fillRect (area.getX() + juce::roundToInt (m.time / length * area.getWidth()), area.getY(), 1, area.getHeight());
         }
 
         void paint (juce::Graphics& g) override
@@ -495,6 +741,8 @@ private:
             }
         }
         ruler.repaint();
+        sections.repaint();
+        repaint (infoRow);
     }
 
     int songIndex (const Song* song) const
@@ -749,6 +997,7 @@ private:
             repaint();
             return;
         }
+        if (stems::personalEngine (Host::dataFolder()) != juce::File()) { chooseSong(); return; }
         if (! beats::runtimeAvailable())
         {
             message = U ("A separação precisa do macOS 13.4 ou mais novo.");
@@ -782,7 +1031,7 @@ private:
             const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                     .getChildFile ("Classic Live").getChildFile ("VS")
                                     .getChildFile (song.getFileNameWithoutExtension()).getNonexistentSibling();
-            safe->job = std::make_unique<stems::Job> (song, folder, stems::modelFile (Host::dataFolder()));
+            safe->job = std::make_unique<stems::Job> (song, folder, stems::modelFor (Host::dataFolder()));
             safe->job->startThread (juce::Thread::Priority::low);
         });
     }
@@ -804,8 +1053,9 @@ private:
         {
             message.clear();
             juce::Array<juce::File> files;
-            for (auto* name : stemNames)
-                files.add (done->folder.getChildFile (juce::String (name) + ".wav"));
+            for (auto* name : stems::trackOrder)
+                if (const auto file = done->folder.getChildFile (juce::String (name) + ".wav"); file.existsAsFile())
+                    files.add (file);
             addSong (done->input.getFileNameWithoutExtension(), files, false);
             wantClick = engine.multitrack.song();   // o click sai assim que as batidas forem achadas
         }
@@ -822,6 +1072,8 @@ private:
         playButton.setButtonText (engine.multitrack.isPlaying() ? U ("❚❚ Pausar") : U ("▶ Tocar"));
         moveCursor();
         repaint (0, 0, getWidth(), 60);
+        const bool any = engine.multitrack.song() != nullptr;
+        addMarkButton.setEnabled (any);
     }
 
     Engine& engine;
@@ -831,6 +1083,10 @@ private:
     juce::AudioFormatManager formats;
     juce::AudioThumbnailCache cache { 32 };
     Ruler ruler { *this };
+    Sections sections { *this };
+    Assignable<juce::TextButton> prevMarkButton, nextMarkButton;
+    juce::TextButton addMarkButton;
+    juce::Rectangle<int> infoRow;
     juce::Viewport view;
     juce::Component trackArea;
     juce::OwnedArray<Lane> lanes;

@@ -162,6 +162,7 @@ public:
     std::function<void (int)> onProgramChange;
     std::function<void (int, int)> onMappedController;
 
+    std::atomic<juce::uint32> callbackCount { 0 };   // blocos de áudio recebidos (vigia da interface)
     std::atomic<double> bpm { 120.0 };
     std::atomic<bool> metronome { false };
     std::atomic<int> clickOutput { route::main };

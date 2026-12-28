@@ -174,6 +174,8 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
                     devices.setMidiInputDeviceEnabled (input.identifier, true);
             devices.addAudioCallback (&engine);
             devices.addMidiInputDeviceCallback ({}, &engine);
+            audioStarted = true;
+            audioAliveAt = juce::Time::getMillisecondCounter();
         };
         juce::Component::SafePointer<MainComponent> safe (this);
         if (juce::RuntimePermissions::isRequired (juce::RuntimePermissions::recordAudio)
@@ -354,8 +356,11 @@ void MainComponent::showVsDemo()
         info->file = file.getFullPathName();
         song->tracks.push_back (std::move (info));
     }
+    song->markers = { { 0.0, U ("Intro") }, { 4.0, U ("Verso 1") }, { 12.0, U ("Refrão") },
+                      { 19.0, U ("Verso 2") }, { 25.0, U ("Final") } };
     engine.concert->songs.push_back (std::move (song));
     vsView->select (0);
+    engine.multitrack.seek (6.0);
     setVsMode (true);
 }
 
@@ -1380,6 +1385,7 @@ void MainComponent::applyController (int cc, int value)
         {
             if (t == "vsplay") { if (rising) vsView->toggle(); continue; }
             if (t == "vsstop") { if (rising) { engine.multitrack.stop(); engine.multitrack.seek (0); } continue; }
+            if (t == "vsnext" || t == "vsprev") { if (rising) vsView->jumpMarker (t == "vsnext" ? 1 : -1); continue; }
             auto* song = engine.multitrack.song();
             if (song == nullptr || i >= (int) song->tracks.size()) continue;
             auto& track = *song->tracks[(size_t) i];
@@ -2040,8 +2046,34 @@ void MainComponent::handleNoteOff (juce::MidiKeyboardState*, int channel, int no
                                             .withTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001));
 }
 
+// O macOS pode recusar a partida do áudio (ex.: falta de memória) sem avisar o programa:
+// sem blocos de áudio não há som nem MIDI. Nesse caso a interface é reaberta sozinha.
+void MainComponent::watchAudio()
+{
+    if (! audioStarted) return;
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto stopped = U ("Áudio parado. Reabrindo a interface…");
+    if (const auto count = engine.callbackCount.load(); count != seenCallbacks)
+    {
+        seenCallbacks = count;
+        audioAliveAt = now;
+        if (status == stopped) setStatus ({});
+        return;
+    }
+    if (now - audioAliveAt < 3000 || now < audioRetryAt) return;
+
+    setStatus (stopped);
+    devices.closeAudioDevice();
+    devices.restartLastAudioDevice();
+    if (devices.getCurrentAudioDevice() == nullptr && settings != nullptr)   // nem chegou a abrir
+        devices.initialise (2, maxOutputs, settings->getXmlValue ("audio").get(), false);
+    audioRetryAt = juce::Time::getMillisecondCounter() + 5000;
+}
+
 void MainComponent::timerCallback()
 {
+    watchAudio();
+
     // notas gravadas passam para o padrão mesmo com as janelas fechadas
     for (auto* patch : engine.concert->everyPatch())
         for (auto& strip : patch->strips)

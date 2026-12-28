@@ -58,6 +58,9 @@ private:
     void listBoxItemClicked (int, const juce::MouseEvent&) override;
     void listBoxItemDoubleClicked (int, const juce::MouseEvent&) override;
     void timerCallback() override;
+    void watchAudio();
+    juce::uint32 seenCallbacks = 0, audioAliveAt = 0, audioRetryAt = 0;
+    bool audioStarted = false;
     void handleNoteOn (juce::MidiKeyboardState*, int, int, float) override;
     void handleNoteOff (juce::MidiKeyboardState*, int, int, float) override;
 

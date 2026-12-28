@@ -10,6 +10,8 @@ inline juce::String targetName (const juce::String& t)
     const juce::String number (t.retainCharacters ("0123456789").getIntValue() + 1);
     if (t == "vsplay" || t == "play") return u ("Tocar/pausar");
     if (t == "vsstop")    return u ("Voltar ao início");
+    if (t == "vsnext")    return u ("Próxima marcação");
+    if (t == "vsprev")    return u ("Marcação anterior");
     if (t == "master")    return "Volume geral";
     if (t == "next")      return u ("Próximo patch");
     if (t == "prev")      return "Patch anterior";

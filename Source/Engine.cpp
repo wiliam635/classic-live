@@ -299,6 +299,7 @@ void Engine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 void Engine::audioDeviceIOCallbackWithContext (const float* const* input, int numIn, float* const* output,
                                                int numOut, int numSamples, const juce::AudioIODeviceCallbackContext&)
 {
+    ++callbackCount;
     liveMidi.clear();
     collector.removeNextBlockOfMessages (liveMidi, numSamples);
     process (input, numIn, output, numOut, numSamples, liveMidi);

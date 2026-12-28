@@ -94,8 +94,51 @@ bool Job::download()
     return fetch (modelUrl, modelSize, modelHash, model, percent, *this);
 }
 
+// O motor não informa o andamento; aqui só esperamos e renomeamos as faixas.
+void Job::runDemucs (const juce::File& engine)
+{
+    percent = -1;
+    const auto work = folder.getChildFile ("trabalho");
+    if (! work.createDirectory()) return;
+
+    juce::ChildProcess child;
+    // um bloco por vez e sem a passada extra: medido como o ajuste que cabe em 8 GB
+    if (! child.start (juce::StringArray { engine.getFullPathName(), "separate", input.getFullPathName(), "--model", "htdemucs_6s",
+                                           "--cache", model.getFullPathName(), "--batch-size", "1", "--shifts", "0",
+                                           "--memory-budget", "2500", "--format", "wav24", "--no-download",
+                                           "--output", work.getFullPathName() }, 0))
+        return;
+
+    while (child.isRunning())
+    {
+        if (threadShouldExit()) { child.kill(); break; }
+        wait (100);
+    }
+
+    bool ok = ! threadShouldExit() && child.getExitCode() == 0;
+    const std::pair<const char*, const char*> names[] { { "drums", "Drum" }, { "bass", "Bass" },
+                                                        { "guitar", "Guitar" }, { "piano", "Piano" },
+                                                        { "vocals", "Vox" }, { "other", "Outros" } };
+    for (auto& [from, to] : names)
+    {
+        const auto found = work.findChildFiles (juce::File::findFiles, true, juce::String (from) + ".wav");
+        ok = ok && ! found.isEmpty()
+             && found.getFirst().moveFileTo (folder.getChildFile (juce::String (to) + ".wav"));
+    }
+    work.deleteRecursively();
+    succeeded = ok;
+}
+
 void Job::run()
 {
+    if (model.isDirectory())   // Demucs pessoal
+    {
+        const auto engine = model.getParentDirectory().getParentDirectory().getChildFile ("motor/demucs-mlx-swift");
+        runDemucs (engine);
+        finished = true;
+        return;
+    }
+
     if (modelReady (model) || download())
     {
         downloading = false;

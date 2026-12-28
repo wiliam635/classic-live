@@ -171,6 +171,8 @@ public:
         if (auto* song = engine.multitrack.song())
         {
             next = clock (engine.multitrack.getPosition()) + " / " + clock (engine.multitrack.getLength());
+            const auto section = song->sectionText (engine.multitrack.getPosition(), engine.beatsPerBar.load());
+            if (section.isNotEmpty()) next = section + U ("   ·   ") + next;
             const double bpm = beats::bpmAt (song->beats, engine.multitrack.getPosition());
             if (bpm > 0) next += U ("   ·   ") + juce::String (juce::roundToInt (bpm)) + " BPM";
         }

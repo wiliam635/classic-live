@@ -3,6 +3,7 @@
 #include "Eq.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_graphics/juce_graphics.h>
 
 namespace cl
 {
@@ -70,13 +71,83 @@ struct TrackInfo
     bool click = false;          // faixa de click gerada pelo programa
 };
 
+// Início de uma parte da música (Intro, Verso, Refrão…). Vale até a próxima marcação.
+struct Marker
+{
+    double time = 0.0;      // segundos
+    juce::String name;
+};
+
 struct Song
 {
     juce::String name { "Nova música" };
     std::vector<std::unique_ptr<TrackInfo>> tracks;
     std::vector<double> beats;   // segundos de cada batida; vazio = ainda não detectadas
     int accentShift = 0;         // (batida + accentShift) % tempos == 0 é o primeiro tempo
+    std::vector<Marker> markers; // em ordem de tempo; só a interface usa
+
+    // Parte que está tocando em `seconds`; -1 antes da primeira marcação.
+    int sectionAt (double seconds) const
+    {
+        int found = -1;
+        for (int i = 0; i < (int) markers.size(); ++i)
+            if (markers[(size_t) i].time <= seconds + 0.03) found = i;
+        return found;
+    }
+
+    void sortMarkers()
+    {
+        std::stable_sort (markers.begin(), markers.end(), [] (const Marker& a, const Marker& b) { return a.time < b.time; });
+    }
+
+    // Começo de compasso mais perto de `seconds` (ou o próprio instante, sem batidas).
+    double nearestBar (double seconds, int beatsPerBar) const
+    {
+        double best = seconds, distance = 1.0e9;
+        for (int i = 0; i < (int) beats.size(); ++i)
+            if ((i + accentShift) % juce::jmax (1, beatsPerBar) == 0 && std::abs (beats[(size_t) i] - seconds) < distance)
+            {
+                distance = std::abs (beats[(size_t) i] - seconds);
+                best = beats[(size_t) i];
+            }
+        return best;
+    }
+
+    // Quanto falta para `target`: em compassos ou tempos quando há batidas, senão em segundos.
+    juce::String timeUntil (double seconds, double target, int beatsPerBar) const
+    {
+        if (beats.empty()) return juce::String (juce::jmax (0, (int) std::ceil (target - seconds))) + " s";
+        const int count = (int) (std::lower_bound (beats.begin(), beats.end(), target - 0.03)
+                                 - std::lower_bound (beats.begin(), beats.end(), seconds));
+        const int bar = juce::jmax (1, beatsPerBar);
+        if (count > bar) return juce::String ((count + bar - 1) / bar) + " compassos";
+        return juce::String (juce::jmax (1, count)) + (count > 1 ? " tempos" : " tempo");
+    }
+
+    // Uma linha para o músico: "Verso  ›  Refrão em 3 compassos".
+    juce::String sectionText (double seconds, int beatsPerBar) const
+    {
+        if (markers.empty()) return {};
+        const int now = sectionAt (seconds);
+        auto text = now < 0 ? juce::String::fromUTF8 ("Início") : markers[(size_t) now].name;
+        if (now + 1 < (int) markers.size())
+            text << juce::String::fromUTF8 ("   ›   ") << markers[(size_t) (now + 1)].name << " em "
+                 << timeUntil (seconds, markers[(size_t) (now + 1)].time, beatsPerBar);
+        return text;
+    }
 };
+
+inline juce::Colour sectionColour (const juce::String& name)
+{
+    // mesma parte, mesma cor ("Verso 1" e "Verso 2")
+    const auto base = name.trimCharactersAtEnd (" 0123456789").toLowerCase();
+    static const std::pair<const char*, juce::uint32> known[] { { "intro", 0xff5b6b80 }, { "verso", 0xff0663e6 },
+        { "pr", 0xff7a28dc }, { "refr", 0xffe27a12 }, { "ponte", 0xff02b894 }, { "solo", 0xffc93a3a },
+        { "instrumental", 0xff54a81f }, { "tag", 0xffe0278f }, { "final", 0xff8a6d3b } };
+    for (auto& [prefix, colour] : known)
+        if (base.startsWith (prefix)) return juce::Colour (colour);
+    return juce::Colour (0xff46708a);
+}
 
 //==============================================================================
 class MultitrackPlayer

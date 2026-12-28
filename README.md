@@ -21,6 +21,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Mixer** (antigo modo VS): multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
 - **Separar uma música** (Mixer) em Drum, Bass, Piano, Vox e Outros (a guitarra fica em Outros), no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 98 MB.
 - **Músicas no Palco**: uma barra escolhe e toca as músicas do Mixer, e as faixas aparecem como canais ao lado dos instrumentos.
+- **Marcações da música** (Mixer): **+ Marcação** marca Intro, Verso, Refrão… no ponto onde a música está, encaixado no compasso. A tela mostra a parte atual e quanto falta para a próxima (também no Palco); clicar num bloco pula para ele, arrastar a divisa a move, o clique direito renomeia ou exclui, e ◀ ▶ aceitam MIDI CC.
 - **Faixa de click**: ao separar uma música, um click é gerado nas batidas dela (botão **Gerar click** para as demais; **Tempo 1 ▸** ajusta o acento).
 - **Saída por canal**: Master, L, R ou uma saída da placa, para faixas, instrumentos e metrônomo.
 - **BPM automático** no Mixer: detecta as batidas da música, inclusive com andamento variável e nos trechos sem bateria, e o metrônomo as acompanha (÷2 e ×2 corrigem a leitura). Na primeira vez baixa um modelo de 190 MB.

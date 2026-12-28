@@ -320,6 +320,12 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
             for (double t : song->beats) times.add (juce::String (t, 3));
             x->setAttribute ("beats", times.joinIntoString (" "));
         }
+        for (auto& m : song->markers)
+        {
+            auto* e = x->createNewChildElement ("mark");
+            e->setAttribute ("time", m.time);
+            e->setAttribute ("name", m.name);
+        }
         for (auto& t : song->tracks)
         {
             auto* e = x->createNewChildElement ("track");
@@ -549,6 +555,9 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
         song->accentShift = juce::jlimit (0, 11, x->getIntAttribute ("accent"));
         for (auto& time : juce::StringArray::fromTokens (x->getStringAttribute ("beats"), false))
             song->beats.push_back (time.getDoubleValue());
+        for (auto* e : x->getChildWithTagNameIterator ("mark"))
+            song->markers.push_back ({ juce::jmax (0.0, e->getDoubleAttribute ("time")), e->getStringAttribute ("name") });
+        song->sortMarkers();
         for (auto* e : x->getChildWithTagNameIterator ("track"))
         {
             auto t = std::make_unique<TrackInfo>();

@@ -14,6 +14,29 @@ inline const char* const modelHash = "1ecc2286c99002895b8c5ced1e5be949915bb4bc58
 inline juce::File modelFile (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("spleeter-5stems.onnx"); }
 inline bool modelReady (const juce::File& f)              { return f.getSize() == modelSize; }
 
+// Uso pessoal: motor Demucs de 6 faixas (com guitarra) instalado à mão na pasta de dados.
+// Não vai no instalador: os pesos do modelo não têm licença clara para distribuição.
+inline juce::File personalEngine (const juce::File& dataFolder)
+{
+   #if JUCE_MAC && JUCE_ARM
+    const auto exe = dataFolder.getChildFile ("motor").getChildFile ("demucs-mlx-swift");
+    if (juce::SystemStats::getOperatingSystemType() >= juce::SystemStats::MacOS_14 && exe.existsAsFile()
+        && dataFolder.getChildFile ("models/gpu/htdemucs_6s.safetensors").existsAsFile())
+        return exe;
+   #endif
+    juce::ignoreUnused (dataFolder);
+    return {};
+}
+
+// Modelo usado neste computador: a pasta do Demucs pessoal ou o arquivo do Spleeter.
+inline juce::File modelFor (const juce::File& dataFolder)
+{
+    return personalEngine (dataFolder) != juce::File() ? dataFolder.getChildFile ("models/gpu") : modelFile (dataFolder);
+}
+
+// Ordem em que as faixas entram na música (só entram as que o motor gerou).
+inline const char* const trackOrder[] { "Drum", "Bass", "Guitar", "Piano", "Vox", "Outros" };
+
 // Baixa um arquivo e só o aceita se tiver o tamanho e o SHA-256 esperados. `percent` vai de 0 a 100.
 bool fetch (const juce::String& url, juce::int64 size, const juce::String& hash, const juce::File& target,
             std::atomic<int>& percent, juce::Thread& thread);
@@ -36,5 +59,6 @@ public:
 
 private:
     bool download();
+    void runDemucs (const juce::File& engine);
 };
 } // namespace cl::stems

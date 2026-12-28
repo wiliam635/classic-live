@@ -750,6 +750,22 @@ int main (int argc, char** argv)
         check (xml.contains ("accent=\"2\"") && xml.contains ("click=") && xml.contains ("output=\"-3\""), "click e saida R salvos");
     }
     {
+        // marcações: a parte atual, a próxima e quanto falta em compassos
+        Song song;
+        for (int i = 0; i < 64; ++i) song.beats.push_back (i * 0.5);
+        song.markers = { { 8.0, "Verso" }, { 24.0, "Ponte" } };
+        check (song.sectionAt (2.0) == -1 && song.sectionAt (8.0) == 0 && song.sectionAt (30.0) == 1, "parte que esta tocando");
+        check (std::abs (song.nearestBar (8.8, 4) - 8.0) < 1.0e-9, "marcacao encaixa no compasso");
+        check (song.sectionText (16.0, 4).contains ("Ponte em 4 compassos"), "quanto falta em compassos");
+        check (song.sectionText (23.0, 4).contains ("Ponte em 2 tempos"), "quanto falta em tempos");
+        Concert concert;
+        auto saved = std::make_unique<Song>();
+        saved->markers = song.markers;
+        concert.songs.push_back (std::move (saved));
+        const auto xml = concertToXml (concert, 0, 120.0)->toString();
+        check (xml.contains ("<mark") && xml.contains ("name=\"Ponte\""), "marcacoes salvas");
+    }
+    {
         // cenas: a nova entra na linha do compasso, do começo do trecho
         const double bps = 120.0 / 60.0 / 48000.0;
         DrumSequencer seq;
