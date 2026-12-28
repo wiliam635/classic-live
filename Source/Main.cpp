@@ -1,3 +1,4 @@
+#include "EqPanel.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "MainComponent.h"
 #include "Panels.h"
@@ -151,6 +152,24 @@ public:
                 });
                 DrumRollPanel notes (engine, keys);
                 write (notes, "piano-roll-notas.png");
+                {
+                    Eq eq;
+                    applyEqPreset (eq, eqPresets()[1].bands);
+                    EqPanel panel (eq, "Bumbo");
+                    juce::Random random (7);
+                    float l[512], r[512], brown = 0.0f;
+                    for (int block = 0; block < 40; ++block)
+                    {
+                        for (int i = 0; i < 512; ++i)
+                        {
+                            brown = brown * 0.97f + (random.nextFloat() - 0.5f) * 0.12f;
+                            l[i] = r[i] = brown * 0.5f + (random.nextFloat() - 0.5f) * 0.03f;
+                        }
+                        eq.process (l, r, 512, 48000.0);
+                        if (block % 3 == 2) panel.analyserView().analyse();
+                    }
+                    write (panel, "eq.png");
+                }
                 write (roll, "piano-roll.png");
                 engine.setConcert (std::make_unique<Concert>());
                 auto demo = std::make_unique<Patch>();

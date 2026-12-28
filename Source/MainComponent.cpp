@@ -1,5 +1,6 @@
 #include "Views.h"
 #include "SongBar.h"
+#include "EqPanel.h"
 #include "Panels.h"
 #include "Tracks.h"
 #include "VSView.h"
@@ -185,6 +186,12 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
 
     vsView = std::make_unique<VSView> (engine);
     vsView->outputCount = [this] { return outputCount(); };
+    vsView->onEq = [this] (Eq& eq, const juce::String& name) { showEq (eq, name); };
+    vsView->onRemoving = [this] { eqWindow.reset(); };
+    masterEqButton.setTooltip (U ("Equalizador da saída principal"));
+    masterEqButton.setWantsKeyboardFocus (false);
+    masterEqButton.onClick = [this] { showEq (engine.concert->masterEq, U ("Saída geral")); };
+    addAndMakeVisible (masterEqButton);
     vsView->onRollMenu = [this] (juce::Component& anchor) { rollMenu (anchor); };
     addChildComponent (*vsView);
     songBar = std::make_unique<SongBar> (engine);
@@ -271,6 +278,9 @@ void MainComponent::setMode (int mode)
                                 (juce::Component*) &settingsButton, (juce::Component*) &playButton })
         c->setVisible (stage);
     for (auto* b : snapshotButtons) b->setVisible (stage);
+    for (auto* b : sceneButtons) b->setVisible (stage);
+    if (sceneAddButton != nullptr) sceneAddButton->setVisible (stage);
+    if (sceneStopButton != nullptr) sceneStopButton->setVisible (stage);
     if (vsMode) { vsView->refresh(); vsView->toFront (false); }
     resized();
     grabKeyboardFocus();
@@ -466,6 +476,12 @@ void MainComponent::sequencerControl (const juce::String& target)
     else if (target.contains ("clear")) seqClear (strip);
 }
 
+void MainComponent::showEq (Eq& eq, const juce::String& name)
+{
+    eqWindow.reset();
+    showTool (eqWindow, "EQ: " + name, new EqPanel (eq, name));
+}
+
 void MainComponent::showRoll (Strip& strip)
 {
     rollWindow.reset();
@@ -489,6 +505,7 @@ void MainComponent::closePanel()
 {
     rollWindow.reset();
     tracksWindow.reset();
+    eqWindow.reset();
     if (panelBox != nullptr)
     {
         panelBox->setVisible (false);
@@ -765,6 +782,7 @@ void MainComponent::closeEditors()
 {
     rollWindow.reset();
     tracksWindow.reset();
+    eqWindow.reset();
     for (auto* patch : engine.concert->everyPatch())
         for (auto& strip : patch->strips)
             for (auto& slot : strip->slots)
@@ -1353,6 +1371,7 @@ void MainComponent::applyController (int cc, int value)
         const float db = juce::jmap (std::sqrt (juce::jlimit (0.0f, 1.0f, amount)), -60.0f, 6.0f);
         const int i = t.retainCharacters ("0123456789").getIntValue();
 
+        if (t.startsWith ("scene")) { if (rising) sceneControl (t); continue; }
         if (t.contains ("seq")) { if (rising) sequencerControl (t); continue; }
         if (t.startsWith ("snap")) { if (rising) recallSnapshot (i); continue; }
         if (t == "lock") { if (rising) { engine.patchLock = ! engine.patchLock; updateTopControls(); } continue; }
@@ -1562,22 +1581,6 @@ void MainComponent::recallSnapshot (int index)
     rebuildMixer();
 }
 
-namespace
-{
-struct SnapshotButton : juce::TextButton
-{
-    std::function<void()> onContext;
-    void mouseDown (const juce::MouseEvent& e) override
-    {
-        context = e.mods.isPopupMenu();
-        if (context) { if (onContext) onContext(); }
-        else juce::TextButton::mouseDown (e);
-    }
-    void mouseUp (const juce::MouseEvent& e) override   { if (! context) juce::TextButton::mouseUp (e); }
-    void mouseDrag (const juce::MouseEvent& e) override { if (! context) juce::TextButton::mouseDrag (e); }
-    bool context = false;
-};
-} // namespace
 
 void MainComponent::snapshotMenu (int index)
 {
@@ -1614,6 +1617,119 @@ void MainComponent::snapshotMenu (int index)
     menu.showMenuAsync (juce::PopupMenu::Options());
 }
 
+namespace
+{
+struct SnapshotButton : juce::TextButton
+{
+    std::function<void()> onContext;
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        context = e.mods.isPopupMenu();
+        if (context) { if (onContext) onContext(); }
+        else juce::TextButton::mouseDown (e);
+    }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! context) juce::TextButton::mouseUp (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! context) juce::TextButton::mouseDrag (e); }
+    bool context = false;
+};
+} // namespace
+
+// Grade de cenas: um botão por cena do patch; todos os canais trocam juntos no próximo compasso.
+void MainComponent::rebuildScenes()
+{
+    sceneButtons.clear();
+    if (sceneAddButton == nullptr)
+    {
+        auto plus = std::make_unique<juce::TextButton> (U ("+ Cena"));
+        plus->setTooltip (U ("Cria uma cena nova, copiando o que está na atual"));
+        plus->onClick = [this] { sceneAdd (engine); rebuildScenes(); };
+        auto stop = std::make_unique<SnapshotButton>();
+        stop->setButtonText (U ("■ Parar"));
+        auto* raw = stop.get();
+        raw->onClick = [this] { sceneStopAll (engine); };
+        raw->onContext = [this, raw] { showMidiMenu (*raw, "scenestop"); };
+        sceneAddButton = std::move (plus);
+        sceneStopButton = std::move (stop);
+        addAndMakeVisible (*sceneAddButton);
+        addAndMakeVisible (*sceneStopButton);
+    }
+    if (auto* patch = engine.activePatch())
+        for (int i = 0; i < (int) patch->scenes.size(); ++i)
+        {
+            auto* b = new SnapshotButton();
+            b->setButtonText (U ("▶ ") + patch->scenes[(size_t) i]);
+            b->setTooltip (U ("Dispara a cena no próximo compasso. Botão direito: renomear, apagar ou MIDI CC."));
+            b->onClick = [this, i] { sceneLaunch (engine, i); updateScenes(); };
+            b->onContext = [this, i] { sceneMenu (i); };
+            sceneButtons.add (b);
+            addAndMakeVisible (b);
+            b->setVisible (! vsMode);
+        }
+    sceneAddButton->setVisible (! vsMode);
+    sceneStopButton->setVisible (! vsMode);
+    sceneAddButton->setEnabled (engine.activePatch() != nullptr && (int) engine.activePatch()->scenes.size() < maxScenes);
+    updateScenes();
+    layoutSnapshots();
+}
+
+void MainComponent::updateScenes()
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    bool running = false;
+    int waiting = -1;
+    for (auto* p : { patch, engine.concert->global.get() })
+        for (auto& strip : p->strips)
+        {
+            running = running || strip->seq.running.load();
+            if (strip->seq.running.load() && strip->seq.queued.load() >= 0) waiting = strip->seq.queued.load();
+        }
+    for (int i = 0; i < sceneButtons.size(); ++i)
+    {
+        const bool current = i == patch->scene;
+        sceneButtons[i]->setColour (juce::TextButton::buttonColourId,
+                                    i == waiting ? colours::amber.darker (0.4f)
+                                    : current ? (running ? colours::green.darker (0.5f) : colours::accent) : colours::raised);
+    }
+}
+
+void MainComponent::sceneControl (const juce::String& target)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr) return;
+    if (target == "scenestop") sceneStopAll (engine);
+    else if (target == "scenenext") sceneLaunch (engine, (patch->scene + 1) % juce::jmax (1, (int) patch->scenes.size()));
+    else sceneLaunch (engine, target.retainCharacters ("0123456789").getIntValue());
+    updateScenes();
+}
+
+void MainComponent::sceneMenu (int index)
+{
+    auto* patch = engine.activePatch();
+    if (patch == nullptr || ! juce::isPositiveAndBelow (index, (int) patch->scenes.size())) return;
+    juce::PopupMenu menu;
+    menu.addItem ("Renomear", [this, patch, index]
+    {
+        auto* box = new juce::AlertWindow ("Renomear cena", U ("Intro, Verso, Refrão…"), juce::MessageBoxIconType::NoIcon);
+        box->addTextEditor ("name", patch->scenes[(size_t) index]);
+        box->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        box->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        box->enterModalState (true, juce::ModalCallbackFunction::create ([this, box, patch, index] (int result)
+        {
+            const auto name = box->getTextEditorContents ("name").trim();
+            if (result == 1 && name.isNotEmpty() && patch == engine.activePatch() && index < (int) patch->scenes.size())
+            {
+                patch->scenes[(size_t) index] = name;
+                rebuildScenes();
+            }
+        }), true);
+    });
+    menu.addItem (U ("Apagar cena"), patch->scenes.size() > 1, false, [this, index] { sceneRemove (engine, index); rebuildScenes(); });
+    menu.addSubMenu (U ("MIDI CC desta cena"), midiItems ("scene" + juce::String (index)));
+    menu.addSubMenu (U ("MIDI CC de \"próxima cena\""), midiItems ("scenenext"));
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (sceneButtons[index]));
+}
+
 void MainComponent::rebuildSnapshots()
 {
     snapshotButtons.clear();
@@ -1633,7 +1749,7 @@ void MainComponent::rebuildSnapshots()
             b->setVisible (! vsMode);
         }
     saveSnapshotButton.setEnabled (engine.activePatch() != nullptr);
-    layoutSnapshots();
+    rebuildScenes();
 }
 
 void MainComponent::layoutSnapshots()
@@ -1649,6 +1765,20 @@ void MainComponent::layoutSnapshots()
         row.removeFromLeft (6);
     }
     saveSnapshotButton.setBounds (row.removeFromLeft (saveWidth));
+
+    if (sceneAddButton == nullptr) return;
+    auto scenes = sceneArea.reduced (0, 3);
+    scenes.removeFromLeft (92);
+    const int total = sceneButtons.size();
+    const int width = total == 0 ? 0 : juce::jlimit (56, 140, (scenes.getWidth() - 180) / total - 6);
+    for (auto* b : sceneButtons)
+    {
+        b->setBounds (scenes.removeFromLeft (width));
+        scenes.removeFromLeft (6);
+    }
+    sceneAddButton->setBounds (scenes.removeFromLeft (80));
+    scenes.removeFromLeft (6);
+    sceneStopButton->setBounds (scenes.removeFromLeft (80));
 }
 
 // Teclado só para olhar: uma barra por canal de instrumento mostra a faixa de teclas que ele toca.
@@ -1942,6 +2072,8 @@ void MainComponent::timerCallback()
         rebuildMixer();
     for (auto* strip : songStrips) strip->tick();
     songBar->update();
+    updateScenes();
+    masterEqButton.setColour (juce::TextButton::buttonColourId, engine.concert->masterEq.active() ? colours::accent.darker (0.4f) : colours::raised);
     updateTopControls();
     repaint (meterArea);
     repaint (statusArea);
@@ -2004,6 +2136,7 @@ void MainComponent::paint (juce::Graphics& g)
         g.setColour (colours::dim);
         g.setFont (font (10.5f, true));
         g.drawText ("SNAPSHOTS", snapshotArea.getX(), snapshotArea.getY(), 88, snapshotArea.getHeight(), juce::Justification::centredLeft);
+        g.drawText ("CENAS", sceneArea.getX(), sceneArea.getY(), 88, sceneArea.getHeight(), juce::Justification::centredLeft);
         g.setColour (colours::panel);
         g.fillRoundedRectangle (rangesArea.toFloat(), 7.0f);
         g.setColour (colours::dim);
@@ -2063,6 +2196,8 @@ void MainComponent::resized()
     place (clickButton, 24, 0);
 
     auto master = top.removeFromRight (176);
+    masterEqButton.setBounds (master.removeFromLeft (30));
+    master.removeFromLeft (4);
     masterSlider.setBounds (master);
     meterArea = juce::Rectangle<int> (master.getX() + 6, master.getBottom() + 3, master.getWidth() - 76, 4);
     top.removeFromRight (10);
@@ -2097,6 +2232,7 @@ void MainComponent::resized()
     rangesArea = area.removeFromBottom (92);
     area.removeFromBottom (4);
     snapshotArea = area.removeFromBottom (36);
+    sceneArea = area.removeFromBottom (36);
     area.removeFromBottom (4);
     auto songRow = area.removeFromTop (38);
     if (songBar != nullptr) songBar->setBounds (songRow);

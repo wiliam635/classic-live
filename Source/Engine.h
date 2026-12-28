@@ -35,6 +35,7 @@ struct Strip
     std::vector<std::unique_ptr<Slot>> slots;   // instrumento: slot 0 é o instrumento
 
     std::atomic<float> gainDb { 0.0f }, pan { 0.0f }, peak { 0.0f };
+    Eq eq;                                    // depois dos plug-ins, antes do fader
     std::atomic<int> output { route::main };
     std::atomic<bool> mute { false }, solo { false }, sustain { true };
     std::atomic<int> midiChannel { 0 }, keyLow { 0 }, keyHigh { 127 }, velLow { 1 }, velHigh { 127 }, transpose { 0 };
@@ -75,6 +76,8 @@ struct Patch
     juce::String name { "Novo patch" };
     double bpm = 0.0;            // 0 = mantém o andamento atual
     std::atomic<bool> seqFollow { false };    // as sequências começam e param junto com o patch
+    std::vector<juce::String> scenes { "Cena 1" };    // trechos da música (Intro, Verso…); no máximo maxScenes
+    int scene = 0;                                    // a última disparada
     std::vector<std::unique_ptr<Strip>> strips;
     int program = -1, bank = -1;          // -1 = pela ordem da lista / qualquer banco
     std::atomic<int> transpose { 0 };
@@ -119,6 +122,7 @@ struct Concert
     std::vector<std::unique_ptr<Set>> sets;
     std::unique_ptr<Patch> global = std::make_unique<Patch>();   // canais sempre ativos
     std::atomic<float> masterDb { 0.0f };
+    Eq masterEq;                                                 // na saída principal
     std::unique_ptr<Patch> aux = std::make_unique<Patch>();      // um canal por send
     std::vector<Mapping> mappings;
     std::vector<std::unique_ptr<Song>> songs;                    // modo VS

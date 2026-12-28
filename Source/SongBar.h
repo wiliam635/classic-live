@@ -43,6 +43,9 @@ public:
                 safe->output.setButtonText (route::name (r));
             }).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (output));
         };
+        equalizer.setTooltip (U ("Equalizador desta faixa"));
+        equalizer.onClick = [this] { owner.showEq (info.eq, info.name); };
+        addAndMakeVisible (equalizer);
         for (juce::Component* c : { (juce::Component*) &gain, (juce::Component*) &mute,
                                     (juce::Component*) &solo, (juce::Component*) &output })
             addAndMakeVisible (c);
@@ -55,6 +58,7 @@ public:
         mute.setToggleState (info.mute, juce::dontSendNotification);
         solo.setToggleState (info.solo, juce::dontSendNotification);
         output.setButtonText (route::name (info.output));
+        equalizer.setColour (juce::TextButton::buttonColourId, info.eq.active() ? colours::accent.darker (0.4f) : colours::raised);
         repaint (meter);
     }
 
@@ -79,7 +83,10 @@ public:
     {
         auto area = getLocalBounds().reduced (7);
         area.removeFromTop (46);
-        output.setBounds (area.removeFromBottom (22));
+        auto last = area.removeFromBottom (22);
+        equalizer.setBounds (last.removeFromLeft (30));
+        last.removeFromLeft (3);
+        output.setBounds (last);
         area.removeFromBottom (4);
         auto buttons = area.removeFromBottom (24);
         mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (3, 0));
@@ -96,7 +103,7 @@ private:
     MainComponent& owner;
     Assignable<juce::Slider> gain;
     Assignable<juce::TextButton> mute, solo;
-    juce::TextButton output;
+    juce::TextButton output, equalizer { "EQ" };
     juce::Rectangle<int> meter, scale;
 };
 

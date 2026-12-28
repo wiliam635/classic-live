@@ -61,6 +61,9 @@ public:
         sequencer.setTooltip (U ("Escrever ou gravar uma sequência para este instrumento"));
         sequencer.onClick = [this] { owner.showRoll (strip); };
         if (! strip.isAux && ! strip.isAudio) addAndMakeVisible (sequencer);
+        equalizer.setTooltip (U ("Equalizador paramétrico deste canal, com analisador de espectro"));
+        equalizer.onClick = [this] { owner.showEq (strip.eq, strip.name); };
+        addAndMakeVisible (equalizer);
 
         const juce::String scope (strip.isAux ? "x" : customScope != 0 ? juce::String::charToString ((juce::juce_wchar) customScope) : global ? "g" : "");
         gain.target = strip.isAux ? "aux" + juce::String (index) : scope + "vol" + juce::String (index);
@@ -134,6 +137,7 @@ public:
 
     void tick()
     {
+        equalizer.setColour (juce::TextButton::buttonColourId, strip.eq.active() ? colours::accent.darker (0.4f) : colours::raised);
         if ((int) gain.getProperties()["colour"] != (int) colour().getARGB()) applyColour();
         gain.setValue (strip.gainDb, juce::dontSendNotification);
         const bool recording = strip.seq.recording.load(), running = strip.seq.running.load();
@@ -176,7 +180,15 @@ public:
             slots[i]->setBounds (0, i * 24, w, 22);
         eq.setBounds (area.removeFromTop (20));
         area.removeFromTop (3);
-        sequencer.setBounds (area.removeFromTop (22));
+        auto tools = area.removeFromTop (22);
+        if (sequencer.isVisible())
+        {
+            equalizer.setBounds (tools.removeFromLeft (34));
+            tools.removeFromLeft (3);
+            sequencer.setBounds (tools);
+        }
+        else
+            equalizer.setBounds (tools);
         area.removeFromTop (2);
         auto row = area.removeFromTop (46);
         pan.setBounds (row.withSizeKeepingCentre (46, row.getHeight()).withHeight (36));
@@ -197,7 +209,7 @@ private:
     const int index;
     Strip& strip;
     const bool global;
-    juce::TextButton name, eq, output, sequencer;
+    juce::TextButton name, eq, output, sequencer, equalizer { "EQ" };
     Assignable<juce::TextButton> mute, solo;
     juce::OwnedArray<juce::TextButton> slots;
     juce::Component list;

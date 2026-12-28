@@ -204,18 +204,24 @@ std::unique_ptr<juce::XmlElement> stripToXml (const Strip& s)
         a->setAttribute ("swing", s.arpSettings.swing.load());
         a->setAttribute ("velocity", s.arpSettings.velocity.load());
     }
-    if (const auto hits = s.seq.copy(); ! hits.empty())
+    for (int scene = 0; scene < maxScenes; ++scene)
     {
+        const auto hits = s.seq.copy (scene);
+        if (hits.empty()) continue;
         auto* q = e->createNewChildElement ("drumseq");
-        q->setAttribute ("bars", s.seq.bars.load());
+        q->setAttribute ("scene", scene);
+        q->setAttribute ("bars", s.seq.barsOf (scene));
         q->setAttribute ("beats", s.seq.beatsPerBar.load());
         q->setAttribute ("notes", s.seq.noteMode.load());
         q->setAttribute ("mute", s.seq.muted.load());
         q->setAttribute ("quantize", s.seq.quantize.load());
         juce::StringArray list;
-        for (auto& h : hits) list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity) + ":" + juce::String (h.length));
+        for (auto& h : hits)
+            list.add (juce::String (h.tick) + ":" + juce::String (h.note) + ":" + juce::String (h.velocity) + ":" + juce::String (h.length)
+                      + (h.chance < 100 ? ":" + juce::String (h.chance) : juce::String()));
         q->setAttribute ("hits", list.joinIntoString (","));
     }
+    eqSave (*e, s.eq);
     e->setAttribute ("keyLow", s.keyLow.load());
     e->setAttribute ("keyHigh", s.keyHigh.load());
     e->setAttribute ("velLow", s.velLow.load());
@@ -255,6 +261,9 @@ std::unique_ptr<juce::XmlElement> patchToXml (const Patch& p)
     e->setAttribute ("notes", p.notes);
     e->setAttribute ("instant", p.instantSilence.load());
     e->setAttribute ("seqFollow", p.seqFollow.load());
+    e->setAttribute ("scene", p.scene);
+    for (auto& scene : p.scenes)
+        e->createNewChildElement ("scene")->setAttribute ("name", scene);
     e->setAttribute ("track", p.track);
     e->setAttribute ("trackDb", (double) p.trackDb.load());
     e->setAttribute ("trackLoop", p.trackLoop);
@@ -290,6 +299,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     root->setAttribute ("active", activeIndex);
     root->setAttribute ("bpm", bpm);
     root->setAttribute ("master", (double) c.masterDb.load());
+    eqSave (*root, c.masterEq);
     for (auto& entry : c.mappings)
     {
         auto* m = root->createNewChildElement ("cc");
@@ -320,6 +330,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
             e->setAttribute ("solo", t->solo.load());
             e->setAttribute ("output", t->output.load());
             if (t->click) e->setAttribute ("click", true);
+            eqSave (*e, t->eq);
         }
     }
     auto* global = root->createNewChildElement ("global");
@@ -370,6 +381,13 @@ struct Loader : std::enable_shared_from_this<Loader>
         patch->notes = e.getStringAttribute ("notes");
         patch->instantSilence = e.getBoolAttribute ("instant");
         patch->seqFollow = e.getBoolAttribute ("seqFollow");
+        if (e.getChildByName ("scene") != nullptr)
+        {
+            patch->scenes.clear();
+            for (auto* x : e.getChildWithTagNameIterator ("scene"))
+                if ((int) patch->scenes.size() < maxScenes) patch->scenes.push_back (x->getStringAttribute ("name"));
+        }
+        patch->scene = juce::jlimit (0, (int) patch->scenes.size() - 1, e.getIntAttribute ("scene"));
         patch->track = e.getStringAttribute ("track");
         patch->trackDb = (float) e.getDoubleAttribute ("trackDb");
         patch->trackLoop = e.getBoolAttribute ("trackLoop");
@@ -427,9 +445,10 @@ struct Loader : std::enable_shared_from_this<Loader>
                 s->arpSettings.swing = juce::jlimit (0, 100, a->getIntAttribute ("swing"));
                 s->arpSettings.velocity = juce::jlimit (0, 127, a->getIntAttribute ("velocity"));
             }
-            if (auto* q = x->getChildByName ("drumseq"))
+            for (auto* q : x->getChildWithTagNameIterator ("drumseq"))
             {
-                s->seq.bars = juce::jlimit (1, 16, q->getIntAttribute ("bars", 2));
+                const int scene = juce::jlimit (0, maxScenes - 1, q->getIntAttribute ("scene"));
+                s->seq.setBars (scene, juce::jlimit (1, 16, q->getIntAttribute ("bars", 2)));
                 s->seq.beatsPerBar = juce::jlimit (1, 12, q->getIntAttribute ("beats", 4));
                 s->seq.noteMode = q->getBoolAttribute ("notes");
                 s->seq.muted = q->getBoolAttribute ("mute");
@@ -438,11 +457,13 @@ struct Loader : std::enable_shared_from_this<Loader>
                 for (auto& item : juce::StringArray::fromTokens (q->getStringAttribute ("hits"), ",", {}))
                 {
                     auto f = juce::StringArray::fromTokens (item, ":", {});
-                    if (f.size() >= 3)
-                        hits.push_back ({ juce::jmax (0, f[0].getIntValue()), juce::jlimit (0, 127, f[1].getIntValue()), juce::jlimit (1, 127, f[2].getIntValue()),
-                                          f.size() > 3 ? juce::jmax (0, f[3].getIntValue()) : 0 });
+                    if (f.size() < 3) continue;
+                    DrumHit hit { juce::jmax (0, f[0].getIntValue()), juce::jlimit (0, 127, f[1].getIntValue()), juce::jlimit (1, 127, f[2].getIntValue()),
+                                  f.size() > 3 ? juce::jmax (0, f[3].getIntValue()) : 0 };
+                    if (f.size() > 4) hit.chance = juce::jlimit (0, 100, f[4].getIntValue());
+                    hits.push_back (hit);
                 }
-                s->seq.edit ([&hits] (std::vector<DrumHit>& h) { h = std::move (hits); });
+                s->seq.editScene (scene, [&hits] (std::vector<DrumHit>& h) { h = std::move (hits); });
             }
             s->keyLow = x->getIntAttribute ("keyLow", 0);
             s->keyHigh = x->getIntAttribute ("keyHigh", 127);
@@ -463,6 +484,8 @@ struct Loader : std::enable_shared_from_this<Loader>
                 if (auto* st = slot->getChildByName ("state")) p.state.fromBase64Encoding (st->getAllSubText());
                 pending.push_back (std::move (p));
             }
+            eqLoad (*x, s->eq);
+            s->seq.setScene (patch->scene);
             patch->strips.push_back (std::move (s));
         }
         return patch;
@@ -513,6 +536,7 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     auto& c = *loader->concert;
     c.name = xml->getStringAttribute ("name", c.name);
     c.masterDb = (float) xml->getDoubleAttribute ("master");
+    eqLoad (*xml, c.masterEq);
     loader->activeIndex = xml->getIntAttribute ("active");
     loader->bpm = xml->getDoubleAttribute ("bpm", 120.0);
     for (auto* m : xml->getChildWithTagNameIterator ("cc"))
@@ -535,6 +559,7 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
             t->solo = e->getBoolAttribute ("solo");
             t->output = e->getIntAttribute ("output", route::main);
             t->click = e->getBoolAttribute ("click");
+            eqLoad (*e, t->eq);
             song->tracks.push_back (std::move (t));
         }
         c.songs.push_back (std::move (song));

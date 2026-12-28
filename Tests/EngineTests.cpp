@@ -749,6 +749,152 @@ int main (int argc, char** argv)
         const auto xml = concertToXml (concert, 0, 120.0)->toString();
         check (xml.contains ("accent=\"2\"") && xml.contains ("click=") && xml.contains ("output=\"-3\""), "click e saida R salvos");
     }
+    {
+        // cenas: a nova entra na linha do compasso, do começo do trecho
+        const double bps = 120.0 / 60.0 / 48000.0;
+        DrumSequencer seq;
+        seq.setBars (0, 1); seq.setBars (1, 1);
+        seq.editScene (0, [] (std::vector<DrumHit>& h) { h = { { 0, 36, 100 }, { 960, 36, 100 } }; });
+        seq.editScene (1, [] (std::vector<DrumHit>& h) { h = { { 0, 50, 100 } }; });
+        seq.running = true;
+        double beat = 0.0;
+        std::vector<std::pair<double, int>> ons;
+        auto play = [&] (double until)
+        {
+            while (beat < until)
+            {
+                juce::MidiBuffer gen;
+                seq.process (gen, 256, beat, bps, 1);
+                for (const auto meta : gen)
+                    if (meta.getMessage().isNoteOn())
+                        ons.push_back ({ beat + meta.samplePosition * bps, meta.getMessage().getNoteNumber() });
+                beat += 256 * bps;
+            }
+        };
+        play (1.0);
+        seq.launch (1);
+        check (seq.queued.load() == 1 && seq.scene.load() == 0, "cena disparada espera o compasso");
+        play (9.0);
+        bool right = ons.size() == 4 && ons[0].second == 36 && ons[1].second == 36 && ons[2].second == 50 && ons[3].second == 50;
+        right = right && std::abs (ons[2].first - 4.0) < 0.02 && std::abs (ons[3].first - 8.0) < 0.02;
+        check (right && seq.scene.load() == 1 && seq.queued.load() < 0, "cena troca na linha do compasso");
+
+        // chance 0 nunca toca, chance 50 toca só às vezes
+        DrumSequencer luck;
+        luck.bars = 1;
+        luck.edit ([] (std::vector<DrumHit>& h)
+        {
+            DrumHit never { 0, 40, 100 }, half { 480, 41, 100 };
+            never.chance = 0; half.chance = 50;
+            h = { never, half };
+        });
+        luck.running = true;
+        int zero = 0, some = 0;
+        for (double b = 0.0; b < 400.0; b += 256 * bps)
+        {
+            juce::MidiBuffer gen;
+            luck.process (gen, 256, b, bps, 1);
+            for (const auto meta : gen)
+                if (meta.getMessage().isNoteOn()) (meta.getMessage().getNoteNumber() == 40 ? zero : some)++;
+        }
+        check (zero == 0 && some > 30 && some < 70, "chance de cada nota");
+
+        // resgatar o que se tocou sem gravar
+        DrumSequencer back;
+        back.noteMode = true;
+        auto send = [&] (double when, const juce::MidiMessage& m)
+        {
+            juce::MidiBuffer in;
+            in.addEvent (m, 0);
+            back.capture (in, 256, when, bps, 0, 0, 127, 1, 127, 0);
+        };
+        send (1.0, juce::MidiMessage::noteOn (1, 48, (juce::uint8) 80));      // frase antiga, longe
+        send (1.5, juce::MidiMessage::noteOff (1, 48));
+        send (21.0, juce::MidiMessage::noteOn (1, 60, (juce::uint8) 90));
+        send (21.5, juce::MidiMessage::noteOff (1, 60));
+        send (24.0, juce::MidiMessage::noteOn (1, 64, (juce::uint8) 90));
+        send (25.0, juce::MidiMessage::noteOff (1, 64));
+        check (back.rescue() == 2, "resgate pega a última frase");
+        const auto got = back.copy();
+        check (got.size() == 2 && got[0].tick == 480 && got[0].length == 240 && got[1].tick == 1920 && back.bars.load() == 2,
+               "resgate mantém o tempo tocado");
+
+        // cenas e chance vão e voltam no arquivo
+        Concert concert;
+        auto set = std::make_unique<Set>();
+        set->patches.push_back (keysPatch ("Cenas"));
+        auto& patch = *set->patches[0];
+        patch.scenes = { "Intro", "Refrão" };
+        patch.scene = 1;
+        DrumHit lucky { 0, 60, 100, 0 };
+        lucky.chance = 35;
+        patch.strips[0]->seq.editScene (1, [lucky] (std::vector<DrumHit>& h) { h = { lucky }; });
+        concert.sets.push_back (std::move (set));
+        const auto xml = concertToXml (concert, 0, 120.0)->toString();
+        check (xml.contains ("scene=\"1\"") && xml.contains ("0:60:100:0:35") && xml.contains ("name=\"Intro\""), "cenas salvas");
+    }
+    {
+        // equalizador: ganho medido com senoide, cortes, Mid/Side e arquivo
+        const double rate = 48000.0;
+        auto level = [rate] (Eq& eq, double freq, float rightSign = 1.0f)
+        {
+            float l[256], r[256];
+            double phase = 0.0, sum = 0.0;
+            for (int b = 0; b < 200; ++b)
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    l[i] = 0.25f * (float) std::sin (phase);
+                    r[i] = l[i] * rightSign;
+                    phase += 2.0 * juce::MathConstants<double>::pi * freq / rate;
+                }
+                eq.process (l, r, 256, rate);
+                if (b >= 150) for (float v : l) sum += (double) v * v;
+            }
+            return juce::Decibels::gainToDecibels (std::sqrt (2.0 * sum / (50 * 256)) / 0.25, -120.0);
+        };
+        auto flat = std::make_unique<Eq>();
+        check (std::abs (level (*flat, 1000.0)) < 0.01, "EQ vazio nao muda o som");
+
+        auto bell = std::make_unique<Eq>();
+        bell->addBand (eqType::bell, 1000.0f, 6.0f, 1.0f);
+        check (std::abs (level (*bell, 1000.0) - 6.0) < 0.1 && std::abs (level (*bell, 60.0)) < 0.3, "sino de +6 dB em 1 kHz");
+        auto high = std::make_unique<Eq>();
+        high->addBand (eqType::bell, 15000.0f, 9.0f, 2.0f);
+        check (std::abs (level (*high, 15000.0) - 9.0) < 0.15, "sino agudo sem perder ganho perto do limite");
+
+        for (int type : { eqType::lowCut, eqType::highCut })
+        {
+            auto cut = std::make_unique<Eq>();
+            cut->addBand (type, 1000.0f, 0.0f, 0.7071f);
+            const bool low = type == eqType::lowCut;
+            const double corner = level (*cut, 1000.0), deep = level (*cut, low ? 250.0 : 4000.0), pass = level (*cut, low ? 8000.0 : 120.0);
+            check (std::abs (corner + 3.0) < 0.4 && deep < -22.0 && std::abs (pass) < 0.3, low ? "corte de graves 12 dB/oit" : "corte de agudos 12 dB/oit");
+        }
+        auto steep = std::make_unique<Eq>();
+        steep->bands[(size_t) steep->addBand (eqType::lowCut, 1000.0f, 0.0f, 0.7071f)].slope = 48;
+        check (level (*steep, 250.0) < -80.0, "corte de graves 48 dB/oit");
+
+        auto notch = std::make_unique<Eq>();
+        notch->addBand (eqType::notch, 500.0f, 0.0f, 4.0f);
+        check (level (*notch, 500.0) < -40.0 && std::abs (level (*notch, 5000.0)) < 0.3, "rejeita-faixa");
+
+        auto sides = std::make_unique<Eq>();
+        sides->bands[(size_t) sides->addBand (eqType::bell, 1000.0f, 6.0f, 1.0f)].place = eqPlace::side;
+        check (std::abs (level (*sides, 1000.0, 1.0f)) < 0.05 && std::abs (level (*sides, 1000.0, -1.0f) - 6.0) < 0.1, "banda so nos lados");
+
+        Concert concert;
+        concert.masterEq.addBand (eqType::highShelf, 8000.0f, 2.5f, 0.71f);
+        auto set = std::make_unique<Set>();
+        set->patches.push_back (keysPatch ("EQ"));
+        set->patches[0]->strips[0]->eq.addBand (eqType::bell, 320.0f, -3.0f, 1.4f);
+        concert.sets.push_back (std::move (set));
+        const auto xml = concertToXml (concert, 0, 120.0)->toString();
+        check (xml.contains ("freq=\"320") && xml.contains ("freq=\"8000"), "EQ salvo no canal e no geral");
+        auto back = std::make_unique<Eq>();
+        eqLoad (*juce::parseXML (xml), *back);
+        check (back->bands[0].used.load() && back->bands[0].type.load() == eqType::highShelf && std::abs (back->bands[0].gainDb.load() - 2.5f) < 0.01f, "EQ reaberto");
+    }
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;
     return failures == 0 ? 0 : 1;
 }

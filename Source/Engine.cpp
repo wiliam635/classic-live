@@ -169,6 +169,12 @@ void Engine::activate (Patch* next)
             strip->seq.recording = false;
             if (previous->seqFollow) strip->seq.running = false;
         }
+    if (next != nullptr)      // os canais do concerto passam para a cena do patch
+        for (auto& strip : concert->global->strips)
+        {
+            if (strip->seq.running.load()) strip->seq.queued = next->scene;
+            else strip->seq.setScene (next->scene);
+        }
     if (next != nullptr && next->seqFollow)
         for (auto& strip : next->strips)
             if (! strip->seq.empty()) { strip->seq.restart = true; strip->seq.running = true; }
@@ -468,6 +474,7 @@ void Engine::processBlockChunk (const float* const* input, int numIn, int offset
     multitrack.process (mix, direct, n, rate);
     if (tuned >= 0 && tunerMutes) { mix.clear(); direct.clear(); }
 
+    concert->masterEq.process (mix.getWritePointer (0), mix.getWritePointer (1), n, rate);
     mix.applyGain (0, n, juce::Decibels::decibelsToGain (concert->masterDb.load(), -60.0f));
 
     // metrônomo e posição do transporte
@@ -648,6 +655,7 @@ void Engine::runChain (Strip& strip, juce::AudioBuffer<float>& work, int n)
 
 float Engine::finishStrip (Strip& strip, juce::AudioBuffer<float>& work, int n, bool audible)
 {
+    strip.eq.process (work.getWritePointer (0), work.getWritePointer (1), n, rate);
     const float gain = audible ? juce::Decibels::decibelsToGain (strip.gainDb.load(), -60.0f) : 0.0f;
     const float pan = strip.pan;
     work.applyGain (0, 0, n, gain * juce::jmin (1.0f, 1.0f - pan));
@@ -713,7 +721,7 @@ float Engine::processPatch (Patch& patch, Mode mode, const float* const* input, 
                     strip.midi.addEvents (strip.seqRouted, 0, n, 0);
                 }
             }
-            if (play && (seq.recording.load() || seq.hasOpen()))
+            if (play)
             {
                 // grava o que se ouve: depois do arpejador e com a transposição do patch
                 const bool arp = strip.arpSettings.on;

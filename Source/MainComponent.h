@@ -41,6 +41,7 @@ public:
     void showRoll (Strip&);
     void showTracks();
     void sequencerControl (const juce::String& target);
+    void showEq (Eq& eq, const juce::String& name);
     void rollMenu (juce::Component& anchor);
     void showStripPanel (Strip&, juce::Component& anchorComp);
     void showStripMenu (Patch&, int stripIndex, juce::Component& anchorComp);
@@ -102,6 +103,10 @@ private:
     void updateTopControls();
     void rebuildSnapshots();
     void layoutSnapshots();
+    void rebuildScenes();
+    void updateScenes();
+    void sceneMenu (int index);
+    void sceneControl (const juce::String& target);
     void captureSnapshot (const juce::String& name);
     void recallSnapshot (int index);
     void snapshotMenu (int index);
@@ -147,7 +152,8 @@ private:
                      playInButton, hearInButton, beatsButton, setButton, prevButton, nextButton, plusButton,
                      saveSnapshotButton, addInstrumentButton;
     Assignable<juce::TextButton> playButton, metronomeButton, tapButton, panicButton, lockButton;
-    juce::OwnedArray<juce::TextButton> snapshotButtons;
+    juce::OwnedArray<juce::TextButton> snapshotButtons, sceneButtons;
+    std::unique_ptr<juce::TextButton> sceneAddButton, sceneStopButton;
     juce::Slider bpmSlider;
     Assignable<juce::Slider> masterSlider;
     juce::ListBox patchList;
@@ -164,8 +170,9 @@ private:
     std::unique_ptr<VSView> vsView;
     juce::TooltipWindow tooltips { this };
     juce::Component::SafePointer<juce::CallOutBox> panelBox;
-    std::unique_ptr<juce::DocumentWindow> tunerWindow, rollWindow, tracksWindow;
+    std::unique_ptr<juce::DocumentWindow> tunerWindow, rollWindow, tracksWindow, eqWindow;
+    juce::TextButton masterEqButton { "EQ" };
 
-    juce::Rectangle<int> displayArea, sidebarArea, statusArea, meterArea, snapshotArea, rangesArea;
+    juce::Rectangle<int> displayArea, sidebarArea, statusArea, meterArea, snapshotArea, sceneArea, rangesArea;
 };
 } // namespace cl

@@ -1,5 +1,6 @@
 #pragma once
 // Modo VS: músicas com várias faixas tocadas em sincronia, cada uma com sua saída.
+#include "Eq.h"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -65,6 +66,7 @@ struct TrackInfo
     std::atomic<float> gainDb { 0.0f }, peak { 0.0f }, peakRight { 0.0f };
     std::atomic<bool> mute { false }, solo { false };
     std::atomic<int> output { route::main };
+    Eq eq;
     bool click = false;          // faixa de click gerada pelo programa
 };
 
@@ -232,6 +234,7 @@ public:
             }
 
             auto& info = *v->info;
+            info.eq.process (out.getWritePointer (0), out.getWritePointer (1), n, deviceRate);
             const bool audible = ! info.mute && (! anySolo || info.solo);
             const float gain = audible ? juce::Decibels::decibelsToGain (info.gainDb.load(), -60.0f) : 0.0f;
             info.peak = juce::jmax (out.getMagnitude (0, 0, n) * gain, info.peak.load() * 0.9f);

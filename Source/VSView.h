@@ -30,7 +30,9 @@ class VSView : public juce::Component,
 {
 public:
     std::function<int()> outputCount = [] { return 2; };
-    std::function<void (juce::Component&)> onRollMenu;   // abre a lista de canais para o piano roll
+    std::function<void (juce::Component&)> onRollMenu;
+    std::function<void (Eq&, const juce::String&)> onEq;
+    std::function<void()> onRemoving;       // antes de apagar faixa ou música (fecha o EQ aberto)   // abre a lista de canais para o piano roll
 
     explicit VSView (Engine& e) : engine (e)
     {
@@ -330,6 +332,11 @@ private:
             remove.setWantsKeyboardFocus (false);
             remove.setColour (juce::TextButton::buttonColourId, colours::red.darker (0.6f));
             remove.onClick = [this] { owner.askRemoveTrack (info); };
+            equalizer.setTooltip (U ("Equalizador desta faixa"));
+            equalizer.setWantsKeyboardFocus (false);
+            equalizer.setColour (juce::TextButton::buttonColourId, info.eq.active() ? colours::accent.darker (0.4f) : colours::raised);
+            equalizer.onClick = [this] { if (owner.onEq) owner.onEq (info.eq, info.name); };
+            addAndMakeVisible (equalizer);
             for (juce::Component* child : { (juce::Component*) &gain, (juce::Component*) &mute, (juce::Component*) &solo,
                                             (juce::Component*) &remove, (juce::Component*) &output })
                 addAndMakeVisible (child);
@@ -399,7 +406,10 @@ private:
             solo.setBounds (top.removeFromLeft (third).reduced (1, 0));
             remove.setBounds (top.reduced (1, 0));
             panel.removeFromTop (4);
-            output.setBounds (panel.removeFromTop (22));
+            auto last = panel.removeFromTop (22);
+            equalizer.setBounds (last.removeFromLeft (32));
+            last.removeFromLeft (3);
+            output.setBounds (last);
         }
 
         void mouseDown (const juce::MouseEvent& e) override
@@ -414,7 +424,7 @@ private:
         juce::AudioThumbnail thumbnail;
         Assignable<juce::Slider> gain;
         Assignable<juce::TextButton> mute { "M" }, solo { "S" };
-        juce::TextButton output, remove { U ("✕") };
+        juce::TextButton output, remove { U ("✕") }, equalizer { "EQ" };
         juce::Rectangle<int> scale, dbText;
         int cursor = 0;
     };
@@ -447,6 +457,7 @@ private:
         const auto beatsKept = song->beats;
         lanes.clear();
         engine.multitrack.unload();   // o player guarda ponteiros para as faixas
+        if (onRemoving) onRemoving();
         tracks.erase (it);
         const int index = songIndex (song);
         select (index);
@@ -579,6 +590,7 @@ private:
         beatSong = nullptr;
         engine.multitrack.unload();
         wantClick = nullptr;
+        if (onRemoving) onRemoving();
         songs.erase (songs.begin() + index);
         refresh();
     }
