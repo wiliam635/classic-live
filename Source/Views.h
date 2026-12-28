@@ -24,6 +24,25 @@ inline void setupFader (juce::Slider& s, double min, double max, double def, con
 }
 
 //==============================================================================
+// Plug-in do canal: clique abre a janela do VST; clique direito abre as opções.
+struct SlotButton : public juce::TextButton
+{
+    std::function<void()> onMenu;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        menuClick = onMenu != nullptr && e.mods.isPopupMenu();
+        if (menuClick) onMenu();
+        else juce::TextButton::mouseDown (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override { if (! menuClick) juce::TextButton::mouseDrag (e); }
+    void mouseUp (const juce::MouseEvent& e) override   { if (! menuClick) juce::TextButton::mouseUp (e); }
+
+private:
+    bool menuClick = false;
+};
+
+//==============================================================================
 class StripView : public juce::Component
 {
 public:
@@ -73,7 +92,7 @@ public:
 
         for (int s = 0; s <= (int) strip.slots.size(); ++s)
         {
-            auto* b = slots.add (new juce::TextButton());
+            auto* b = slots.add (new SlotButton());
             if (s < (int) strip.slots.size())
             {
                 auto& slot = *strip.slots[(size_t) s];
@@ -83,7 +102,14 @@ public:
                               slot.plugin == nullptr ? colours::red.darker (0.6f)
                               : slot.bypass ? colours::display
                               : instrument ? colours::green.darker (0.8f) : colours::accent.darker (0.8f));
-                b->onClick = [this, s, b] { owner.showSlotMenu (patch, index, s, *b); };
+                b->setTooltip (U ("Clique: abrir o plug-in. Clique direito: bypass, trocar ou remover."));
+                b->onMenu = [this, s, b] { owner.showSlotMenu (patch, index, s, *b); };
+                b->onClick = [this, s, b]
+                {
+                    auto& target = *strip.slots[(size_t) s];
+                    if (target.plugin != nullptr) owner.openEditor (target, strip.name);
+                    else owner.showSlotMenu (patch, index, s, *b); // plug-in não carregado: trocar ou remover
+                };
             }
             else
             {
@@ -211,7 +237,7 @@ private:
     const bool global;
     juce::TextButton name, eq, output, sequencer, equalizer { "EQ" };
     Assignable<juce::TextButton> mute, solo;
-    juce::OwnedArray<juce::TextButton> slots;
+    juce::OwnedArray<SlotButton> slots;
     juce::Component list;
     juce::Viewport viewport;
     Assignable<juce::Slider> pan, gain;

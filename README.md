@@ -42,7 +42,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 1. Abra **Áudio e MIDI** e escolha a interface de áudio e o teclado controlador. No Windows, prefira ASIO.
 2. Clique em **Buscar plug-ins** (uma vez, e depois de instalar plug-ins novos; os VST3 vêm primeiro). Para um só plug-in, use **+ Instrumento → Abrir arquivo VST3…**.
 3. Crie patches com **+ Patch** e canais com **+ Instrumento** ou **+ Entrada de áudio**.
-4. Clique no nome de um canal para split, transposição e entrada; clique no plug-in para abrir, trocar ou remover.
+4. Clique no nome de um canal para split, transposição e entrada; clique no plug-in para abrir a janela dele; clique direito para bypass, trocar ou remover.
 5. Cada fader tem sua saída no botão abaixo dele; o clique direito no fader liga um controle MIDI a ele.
 6. Salve com `Cmd/Ctrl+S`.
 
