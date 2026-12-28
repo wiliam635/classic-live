@@ -6,35 +6,13 @@
 
 namespace cl::stems
 {
-inline const char* const modelUrl = "https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/ggml-model-htdemucs-6s-f16.bin";
-constexpr juce::int64 modelSize = 54855129;
-inline const char* const modelHash = "09704f4ceae204e56e77d5eefd6ac71d7275be81fd507e6913371d59abcee856";
+// Spleeter de 5 faixas (Deezer, MIT) em ONNX, fixado numa revisão e conferido por SHA-256.
+inline const char* const modelUrl = "https://huggingface.co/PaulChana/divider-models/resolve/158f7cf5c76b287d1aaba56cfee54c5757cbef26/spleeter_5stems/spleeter_5stems.onnx";
+constexpr juce::int64 modelSize = 98464544;
+inline const char* const modelHash = "1ecc2286c99002895b8c5ced1e5be949915bb4bc587c0b9426001179f3cace5e";
 
-inline juce::File modelFile (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("htdemucs-6s.bin"); }
+inline juce::File modelFile (const juce::File& dataFolder) { return dataFolder.getChildFile ("models").getChildFile ("spleeter-5stems.onnx"); }
 inline bool modelReady (const juce::File& f)              { return f.getSize() == modelSize; }
-
-// Motor de GPU (demucs-mlx-swift), só em Apple Silicon com macOS 14+. Vazio nos demais.
-inline juce::File gpuEngine()
-{
-   #if JUCE_MAC && JUCE_ARM
-    const auto exe = juce::File::getSpecialLocation (juce::File::currentApplicationFile)
-                         .getChildFile ("Contents/Resources/motor/demucs-mlx-swift");
-    if (juce::SystemStats::getOperatingSystemType() >= juce::SystemStats::MacOS_14 && exe.existsAsFile())
-        return exe;
-   #endif
-    return {};
-}
-
-// Pasta/arquivo do modelo conforme o motor deste computador.
-inline juce::File modelFor (const juce::File& dataFolder)
-{
-    return gpuEngine() != juce::File() ? dataFolder.getChildFile ("models").getChildFile ("gpu") : modelFile (dataFolder);
-}
-inline bool installed (const juce::File& dataFolder)
-{
-    const auto model = modelFor (dataFolder);
-    return gpuEngine() != juce::File() ? model.getChildFile ("htdemucs_6s.safetensors").existsAsFile() : modelReady (model);
-}
 
 // Baixa um arquivo e só o aceita se tiver o tamanho e o SHA-256 esperados. `percent` vai de 0 a 100.
 bool fetch (const juce::String& url, juce::int64 size, const juce::String& hash, const juce::File& target,
@@ -58,6 +36,5 @@ public:
 
 private:
     bool download();
-    void runGpu (const juce::File& engine);
 };
 } // namespace cl::stems

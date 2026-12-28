@@ -1,4 +1,5 @@
 #include "Stems.h"
+#include "Beats.h"
 #include <cstdio>
 
 namespace cl::stems
@@ -16,6 +17,7 @@ bool runChild (const juce::File& input, const juce::File& folder, const juce::Fi
     juce::AudioBuffer<float> source (2, length + 8);
     source.clear();
     if (! reader->read (&source, 0, length, 0, true, true)) return false;
+    if (! beats::runtimeAvailable()) return false;
 
     const double ratio = reader->sampleRate / separatorRate;
     const int resampled = (int) (length / ratio);
@@ -92,50 +94,8 @@ bool Job::download()
     return fetch (modelUrl, modelSize, modelHash, model, percent, *this);
 }
 
-// O motor baixa e confere o próprio modelo; aqui só acompanhamos e renomeamos as faixas.
-void Job::runGpu (const juce::File& engine)
-{
-    percent = -1;   // este motor não informa o andamento
-    const auto work = folder.getChildFile ("trabalho");
-    if (! work.createDirectory() || ! model.createDirectory()) return;
-
-    juce::ChildProcess child;
-    // um bloco por vez e sem a passada extra: medido como o ajuste que cabe em 8 GB
-    if (! child.start (juce::StringArray { engine.getFullPathName(), "separate", input.getFullPathName(), "--model", "htdemucs_6s",
-                                           "--cache", model.getFullPathName(), "--batch-size", "1", "--shifts", "0",
-                                           "--memory-budget", "2500", "--format", "wav24",
-                                           "--output", work.getFullPathName() }, 0))
-        return;
-
-    while (child.isRunning())
-    {
-        if (threadShouldExit()) { child.kill(); break; }
-        wait (100);
-    }
-
-    bool ok = ! threadShouldExit() && child.getExitCode() == 0;
-    const std::pair<const char*, const char*> names[] { { "drums", "Drum" }, { "bass", "Bass" },
-                                                        { "guitar", "Guitar" }, { "piano", "Piano" },
-                                                        { "vocals", "Vox" }, { "other", "Outros" } };
-    for (auto& [from, to] : names)
-    {
-        const auto found = work.findChildFiles (juce::File::findFiles, true, juce::String (from) + ".wav");
-        ok = ok && ! found.isEmpty()
-             && found.getFirst().moveFileTo (folder.getChildFile (juce::String (to) + ".wav"));
-    }
-    work.deleteRecursively();
-    succeeded = ok;
-}
-
 void Job::run()
 {
-    if (const auto engine = gpuEngine(); engine != juce::File())
-    {
-        runGpu (engine);
-        finished = true;
-        return;
-    }
-
     if (modelReady (model) || download())
     {
         downloading = false;

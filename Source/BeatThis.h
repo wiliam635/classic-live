@@ -13,6 +13,9 @@ constexpr int fps = 50;
 // Carrega a biblioteca do ONNX Runtime (caminho em UTF-8). Só a primeira chamada tenta de fato.
 bool loadRuntime (const std::string& path);
 
+// O OrtApi carregado (nulo se loadRuntime falhou); também usado pela separação de faixas.
+const void* runtimeApi();
+
 // Espectrograma log-mel de 128 faixas, 50 quadros por segundo (como no treino do modelo).
 std::vector<float> spectrogram (const std::vector<float>& mono, const std::vector<float>& filterbank, int& frames);
 

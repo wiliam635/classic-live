@@ -726,7 +726,7 @@ private:
         ruler.repaint();
     }
 
-    // ---- separação de uma música em seis faixas ----
+    // ---- separação de uma música em cinco faixas ----
     void separate()
     {
         if (job != nullptr)   // o mesmo botão cancela
@@ -737,14 +737,20 @@ private:
             repaint();
             return;
         }
-        if (stems::installed (Host::dataFolder())) { chooseSong(); return; }
+        if (! beats::runtimeAvailable())
+        {
+            message = U ("A separação precisa do macOS 13.4 ou mais novo.");
+            repaint();
+            return;
+        }
+        if (stems::modelReady (stems::modelFile (Host::dataFolder()))) { chooseSong(); return; }
 
         juce::Component::SafePointer<VSView> safe (this);
         juce::AlertWindow::showAsync (juce::MessageBoxOptions()
                                           .withTitle (U ("Baixar o modelo de separação?"))
-                                          .withMessage (U ("Na primeira vez é preciso baixar o modelo (")
-                                                       + juce::String (stems::gpuEngine() != juce::File() ? "110" : "55")
-                                                       + U (" MB) de huggingface.co. Depois a separação funciona sem internet."))
+                                          .withMessage (U ("Na primeira vez é preciso baixar o modelo Spleeter (98 MB) de huggingface.co. "
+                                                       "Depois a separação funciona sem internet. Ele separa bateria, baixo, piano, voz "
+                                                       "e outros (a guitarra fica em \"Outros\")."))
                                           .withButton ("Baixar")
                                           .withButton ("Cancelar")
                                           .withAssociatedComponent (this),
@@ -764,7 +770,7 @@ private:
             const auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
                                     .getChildFile ("Classic Live").getChildFile ("VS")
                                     .getChildFile (song.getFileNameWithoutExtension()).getNonexistentSibling();
-            safe->job = std::make_unique<stems::Job> (song, folder, stems::modelFor (Host::dataFolder()));
+            safe->job = std::make_unique<stems::Job> (song, folder, stems::modelFile (Host::dataFolder()));
             safe->job->startThread (juce::Thread::Priority::low);
         });
     }
@@ -786,7 +792,7 @@ private:
         {
             message.clear();
             juce::Array<juce::File> files;
-            for (auto* name : { "Drum", "Bass", "Guitar", "Piano", "Vox", "Outros" })
+            for (auto* name : stemNames)
                 files.add (done->folder.getChildFile (juce::String (name) + ".wav"));
             addSong (done->input.getFileNameWithoutExtension(), files, false);
             wantClick = engine.multitrack.song();   // o click sai assim que as batidas forem achadas

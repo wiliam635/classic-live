@@ -98,6 +98,8 @@ bool loadRuntime (const std::string& path)
     return loaded;
 }
 
+const void* runtimeApi() { return api; }
+
 std::vector<float> spectrogram (const std::vector<float>& mono, const std::vector<float>& filterbank, int& frames)
 {
     frames = 0;

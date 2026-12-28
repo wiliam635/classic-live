@@ -7,12 +7,6 @@ APP="$BUILD/ClassicLive_artefacts/Release/Classic Live.app"
 STAGE="$(mktemp -d)"
 mkdir -p dist "$STAGE/root"
 ditto --norsrc "$APP" "$STAGE/root/Classic Live.app"
-# motor de separação por GPU (Apple Silicon), compilado por .github/workflows/motor.yml
-if [ -n "${MOTOR_DIR:-}" ]; then
-  mkdir -p "$STAGE/root/Classic Live.app/Contents/Resources/motor"
-  ditto --norsrc "$MOTOR_DIR" "$STAGE/root/Classic Live.app/Contents/Resources/motor"
-  chmod +x "$STAGE/root/Classic Live.app/Contents/Resources/motor/demucs-mlx-swift"
-fi
 codesign --force --deep --sign - "$STAGE/root/Classic Live.app"
 # o disco do SSD (ExFAT) grava tudo como rwx------: ajusta para o padrão dos aplicativos
 chmod -R u+rwX,go+rX,go-w "$STAGE/root/Classic Live.app"

@@ -19,7 +19,7 @@ Host de palco para Mac e Windows: toque instrumentos virtuais e efeitos ao vivo,
 - **Canais de áudio** para guitarra, voz ou outro instrumento, com efeitos.
 - **Canais do concerto**, sempre ativos em qualquer patch.
 - **Mixer** (antigo modo VS): multitracks (arquivos, pasta ou .zip) em sincronia, com volume, mute, solo e saída por faixa.
-- **Separar uma música** (Mixer) em Drum, Bass, Guitar, Piano, Vox e Outros, no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 84 MB.
+- **Separar uma música** (Mixer) em Drum, Bass, Piano, Vox e Outros (a guitarra fica em Outros), no próprio computador; escolha o que ouvir com o mute de cada faixa. Na primeira vez baixa um modelo de 98 MB.
 - **Músicas no Palco**: uma barra escolhe e toca as músicas do Mixer, e as faixas aparecem como canais ao lado dos instrumentos.
 - **Faixa de click**: ao separar uma música, um click é gerado nas batidas dela (botão **Gerar click** para as demais; **Tempo 1 ▸** ajusta o acento).
 - **Saída por canal**: Master, L, R ou uma saída da placa, para faixas, instrumentos e metrônomo.
@@ -69,7 +69,7 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Separação de faixas
 
-Em Mac com Apple Silicon (macOS 14+) usa o chip gráfico, com o motor [demucs-mlx-swift](https://github.com/ssmall256/demucs-mlx-swift) (MIT, modelo de 160 MB). No Windows e em Mac Intel roda no processador, bem mais devagar. Nesses, usa [demucs.cpp](https://github.com/sevagh/demucs.cpp) (MIT), [Eigen](https://eigen.tuxfamily.org) (MPL2) e o modelo HTDemucs do projeto Demucs, baixado pelo usuário. O modelo foi treinado com o conjunto MUSDB18, liberado para uso educacional e de pesquisa.
+Usa o [Spleeter](https://github.com/deezer/spleeter) de 5 faixas (Deezer, MIT), convertido para ONNX em [PaulChana/divider-models](https://huggingface.co/PaulChana/divider-models), no ONNX Runtime e no processador. O modelo (98 MB) é baixado na primeira vez. Requer macOS 13.4+ no Mac.
 
 ## BPM
 
@@ -77,5 +77,5 @@ Usa o modelo [Beat This!](https://github.com/CPJKU/beat_this) (CPJKU, MIT), conv
 
 ## Licença
 
-AGPL-3.0 (ver `LICENSE`). Usa [JUCE](https://juce.com) sob a AGPLv3. VST é marca da Steinberg; ASIO é marca e software da Steinberg.
+AGPL-3.0 (ver `LICENSE`; componentes de terceiros em `THIRD_PARTY_NOTICES.md`). Usa [JUCE](https://juce.com) sob a AGPLv3. VST é marca da Steinberg; ASIO é marca e software da Steinberg.
 Classic Live é um projeto independente, sem relação com a Apple ou o MainStage.
