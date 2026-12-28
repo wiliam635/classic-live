@@ -7,6 +7,8 @@ namespace cl
 {
 class StripView;
 class VSView;
+class SongBar;
+class SongStrip;
 
 class MainComponent : public juce::Component,
                       public MidiHost,
@@ -152,6 +154,10 @@ private:
     juce::Viewport mixerView;
     juce::Component mixer;
     juce::OwnedArray<StripView> strips;
+    juce::OwnedArray<SongStrip> songStrips;
+    std::unique_ptr<SongBar> songBar;
+    const void* shownSong = nullptr;
+    int shownSongTracks = 0;
     juce::MidiKeyboardState keyboardState;
     std::unique_ptr<juce::Component> overlay;
     std::unique_ptr<juce::FileChooser> chooser;

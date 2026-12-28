@@ -151,6 +151,15 @@ public:
         exportMidi.setButtonText (U ("Exportar MIDI…"));
         exportMidi.onClick = [this] { chooseExport(); };
 
+        const std::pair<juce::Label*, const char*> captions[] { { &modeLabel, "Tipo" }, { &barsLabel, "Tamanho" },
+                                                                 { &beatsLabel, "Compasso" }, { &gridLabel, "Encaixe" } };
+        for (auto& [label, text] : captions)
+        {
+            label->setText (U (text), juce::dontSendNotification);
+            label->setFont (font (12.0f, true));
+            label->setColour (juce::Label::textColourId, colours::dim);
+            addAndMakeVisible (*label);
+        }
         hint.setText (U ("Bateria: clique escreve, arraste pinta. Notas: arraste para a direita para dar duração. Botão direito ou clique numa nota apaga. Clique no nome da linha para ouvir. Embaixo: intensidade."),
                       juce::dontSendNotification);
         hint.setFont (font (12.0f));
@@ -176,27 +185,28 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced (10);
-        auto top = area.removeFromTop (28);
-        play.setBounds (top.removeFromLeft (90));
-        top.removeFromLeft (6);
-        record.setBounds (top.removeFromLeft (90));
-        top.removeFromLeft (8);
-        modeBox.setBounds (top.removeFromLeft (92));
-        top.removeFromLeft (6);
-        bars.setBounds (top.removeFromLeft (118));
-        top.removeFromLeft (6);
-        beats.setBounds (top.removeFromLeft (96));
-        top.removeFromLeft (6);
-        grid.setBounds (top.removeFromLeft (150));
-        top.removeFromLeft (14);
-        templates.setBounds (top.removeFromLeft (96));
-        top.removeFromLeft (6);
-        undo.setBounds (top.removeFromLeft (80));
-        top.removeFromLeft (6);
-        clear.setBounds (top.removeFromLeft (70));
-        top.removeFromLeft (6);
-        doubleIt.setBounds (top.removeFromLeft (84));
-        area.removeFromTop (6);
+        auto top = area.removeFromTop (36);
+        auto place = [&top] (juce::Component& c, int width, int gap = 6) { c.setBounds (top.removeFromLeft (width)); top.removeFromLeft (gap); };
+        place (play, 120);
+        place (record, 120, 24);
+        place (templates, 130);
+        place (doubleIt, 100);
+        clear.setBounds (top.removeFromRight (80));
+        top.removeFromRight (6);
+        undo.setBounds (top.removeFromRight (90));
+        area.removeFromTop (8);
+        top = area.removeFromTop (28);
+        auto field = [&] (juce::Label& label, juce::ComboBox& box, int labelW, int boxW)
+        {
+            label.setBounds (top.removeFromLeft (labelW));
+            box.setBounds (top.removeFromLeft (boxW));
+            top.removeFromLeft (18);
+        };
+        field (modeLabel, modeBox, 40, 110);
+        field (barsLabel, bars, 74, 130);
+        field (beatsLabel, beats, 66, 100);
+        field (gridLabel, grid, 74, 170);
+        area.removeFromTop (8);
         auto bottom = area.removeFromBottom (28);
         importMidi.setBounds (bottom.removeFromLeft (130));
         bottom.removeFromLeft (6);
@@ -262,7 +272,7 @@ private:
 
     juce::TextButton record, play, templates, undo, clear, doubleIt, importMidi, exportMidi;
     juce::ComboBox bars, beats, grid, modeBox;
-    juce::Label hint;
+    juce::Label hint, modeLabel, barsLabel, beatsLabel, gridLabel;
     juce::Viewport viewport;
     Roll roll;
     VelocityLane velocity;

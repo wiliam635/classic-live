@@ -1,4 +1,5 @@
 #include "Views.h"
+#include "SongBar.h"
 #include "Panels.h"
 #include "Tracks.h"
 #include "VSView.h"
@@ -75,7 +76,7 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     button (menuButton, U ("☰"), [this] { mainMenu(); });
     menuButton.setTooltip (U ("Concerto, ferramentas e áudio"));
     button (stageButton, "Palco", [this] { setMode (0); });
-    button (vsButton, "VS", [this] { setMode (1); });
+    button (vsButton, "Mixer", [this] { setMode (1); });
     stageButton.setToggleState (true, juce::dontSendNotification);
     button (clickButton, U ("▾"), [this] { clickMenu(); });
     clickButton.setTooltip (U ("Saída e volume do metrônomo"));
@@ -186,6 +187,13 @@ MainComponent::MainComponent (bool withDevices) : devicesEnabled (withDevices)
     vsView->outputCount = [this] { return outputCount(); };
     vsView->onRollMenu = [this] (juce::Component& anchor) { rollMenu (anchor); };
     addChildComponent (*vsView);
+    songBar = std::make_unique<SongBar> (engine);
+    songBar->onSelect = [this] (int i) { vsView->select (i); rebuildMixer(); };
+    songBar->onPlay = [this] { vsView->toggle(); };
+    songBar->onMixer = [this] { setMode (1); };
+    songBar->onTracks = [this] { rebuildMixer(); };
+    songBar->onSequencer = [this] (juce::Component& anchor) { rollMenu (anchor); };
+    addAndMakeVisible (*songBar);
 
     newConcert();
     setSize (1280, 800);
@@ -256,6 +264,7 @@ void MainComponent::setMode (int mode)
     stageButton.setToggleState (mode == 0, juce::dontSendNotification);
     vsButton.setToggleState (mode == 1, juce::dontSendNotification);
     vsView->setVisible (vsMode);
+    songBar->setVisible (! vsMode);
     const bool stage = mode == 0;
     for (juce::Component* c : { (juce::Component*) &saveSnapshotButton, (juce::Component*) &patchList, (juce::Component*) &setButton,
                                 (juce::Component*) &prevButton, (juce::Component*) &nextButton, (juce::Component*) &plusButton,
@@ -428,7 +437,7 @@ void MainComponent::rollMenu (juce::Component& anchorComp)
     add (engine.concert->global.get(), U ("Concerto: "));
     menu.addSeparator();
     menu.addItem (U ("Todas as trilhas…"), [safe] { if (safe != nullptr) safe->showTracks(); });
-    if (count == 0) menu.addItem (U ("Crie um canal de instrumento no modo Palco"), false, false, [] {});
+    if (count == 0) menu.addItem (U ("Crie um canal de instrumento no Palco"), false, false, [] {});
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchorComp));
 }
 
@@ -460,7 +469,7 @@ void MainComponent::sequencerControl (const juce::String& target)
 void MainComponent::showRoll (Strip& strip)
 {
     rollWindow.reset();
-    showTool (rollWindow, U ("Piano roll: ") + strip.name, new DrumRollPanel (engine, strip));
+    showTool (rollWindow, U ("Sequenciador: ") + strip.name, new DrumRollPanel (engine, strip));
 }
 
 void MainComponent::showStripPanel (Strip& strip, juce::Component& anchorComp)
@@ -702,12 +711,14 @@ void MainComponent::rebuildRows()
 void MainComponent::clearMixer()
 {
     strips.clear();
+    songStrips.clear();
 }
 
 void MainComponent::rebuildMixer()
 {
     const auto scroll = mixerView.getViewPosition();
     strips.clear();
+    songStrips.clear();
     if (auto* patch = engine.activePatch())
         for (int i = 0; i < (int) patch->strips.size(); ++i)
             strips.add (new StripView (*this, *patch, i, false));
@@ -720,7 +731,19 @@ void MainComponent::rebuildMixer()
         strips.add (new StripView (*this, aux, i, false));
 
     const int height = juce::jmax (100, mixerView.getHeight() - mixerView.getScrollBarThickness());
-    mixer.setSize (juce::jmax (1, strips.size() * StripView::width), height);
+    auto* song = engine.multitrack.song();
+    shownSong = song;
+    shownSongTracks = song != nullptr ? (int) song->tracks.size() : 0;
+    if (song != nullptr && ! vsMode && songBar != nullptr && songBar->showTracks())
+        for (int i = 0; i < (int) song->tracks.size(); ++i)
+            songStrips.add (new SongStrip (*this, *song->tracks[(size_t) i], i));
+    const int gap = songStrips.isEmpty() ? 0 : 10;
+    mixer.setSize (juce::jmax (1, (strips.size() + songStrips.size()) * StripView::width + gap), height);
+    for (int i = 0; i < songStrips.size(); ++i)
+    {
+        mixer.addAndMakeVisible (songStrips[i]);
+        songStrips[i]->setBounds ((strips.size() + i) * StripView::width + gap, 0, StripView::width, height);
+    }
     for (int i = 0; i < strips.size(); ++i)
     {
         mixer.addAndMakeVisible (strips[i]);
@@ -1191,7 +1214,7 @@ void MainComponent::showStripMenu (Patch& patch, int stripIndex, juce::Component
     {
         menu.addItem (strip.arpSettings.on ? U ("Arpejador… (ligado)") : U ("Arpejador…"),
                       [this, s, anchorComp = &anchorComp] { showPanel (std::make_unique<ArpPanel> (*s), *anchorComp); });
-        menu.addItem (U ("Piano roll…"), [this, s] { showRoll (*s); });
+        menu.addItem (U ("Sequenciador…"), [this, s] { showRoll (*s); });
         menu.addItem (U ("Trilhas do sequenciador…"), [this] { showTracks(); });
         menu.addItem (U ("Mapa da bateria…"), [this, s, anchorComp = &anchorComp] { showDrumMap (*s, *anchorComp); });
     }
@@ -1336,6 +1359,7 @@ void MainComponent::applyController (int cc, int value)
 
         if (t.startsWith ("vs"))   // faixas e transporte do modo VS
         {
+            if (t == "vsplay") { if (rising) vsView->toggle(); continue; }
             if (t == "vsstop") { if (rising) { engine.multitrack.stop(); engine.multitrack.seek (0); } continue; }
             auto* song = engine.multitrack.song();
             if (song == nullptr || i >= (int) song->tracks.size()) continue;
@@ -1913,6 +1937,11 @@ void MainComponent::timerCallback()
     if (engine.isRecording() && status.isEmpty()) setStatus ("Gravando");
 
     for (auto* strip : strips) strip->tick();
+    if (! vsMode && (shownSong != engine.multitrack.song()
+                     || (engine.multitrack.song() != nullptr && shownSongTracks != (int) engine.multitrack.song()->tracks.size())))
+        rebuildMixer();
+    for (auto* strip : songStrips) strip->tick();
+    songBar->update();
     updateTopControls();
     repaint (meterArea);
     repaint (statusArea);
@@ -2021,7 +2050,7 @@ void MainComponent::resized()
     };
     place (menuButton, 40, 10);
     place (stageButton, 62, 0);
-    place (vsButton, 48, 10);
+    place (vsButton, 58, 8);
     const auto keyRow = [&top] { return top.withTrimmedTop (7).withTrimmedBottom (0); };
     playInButton.setBounds (keyRow().removeFromLeft (50));
     top.removeFromLeft (54);
@@ -2069,6 +2098,9 @@ void MainComponent::resized()
     area.removeFromBottom (4);
     snapshotArea = area.removeFromBottom (36);
     area.removeFromBottom (4);
+    auto songRow = area.removeFromTop (38);
+    if (songBar != nullptr) songBar->setBounds (songRow);
+    area.removeFromTop (6);
     mixerView.setBounds (area);
     layoutSnapshots();
 

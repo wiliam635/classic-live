@@ -11,6 +11,7 @@ constexpr int maxOutputs = 32;
 namespace route
 {
     constexpr int main = -1;
+    constexpr int left = -2, right = -3;   // só um lado do Master (em mono)
     inline int mono (int channel)   { return channel * 2; }
     inline int stereo (int channel) { return channel * 2 + 1; }
     inline int channel (int r)      { return r / 2; }
@@ -18,33 +19,42 @@ namespace route
 
     inline juce::String name (int r)
     {
-        if (r < 0) return juce::String::fromUTF8 ("Mix principal");
+        if (r == left)  return juce::String::fromUTF8 ("L (esquerda)");
+        if (r == right) return juce::String::fromUTF8 ("R (direita)");
+        if (r < 0) return juce::String::fromUTF8 ("Master");
         const int c = channel (r) + 1;
         return isStereo (r) ? juce::String::fromUTF8 ("Saídas ") + juce::String (c) + "-" + juce::String (c + 1)
                             : juce::String::fromUTF8 ("Saída ") + juce::String (c);
     }
 
     // Soma um sinal estéreo no destino. Saída que não existe fica muda (nunca vai para o P.A.).
-    inline void add (int r, const float* left, const float* right, int n, float gain,
+    inline void add (int r, const float* inL, const float* inR, int n, float gain,
                      juce::AudioBuffer<float>& mix, juce::AudioBuffer<float>& direct)
     {
+        if (r == left || r == right)
+        {
+            const int side = r == left ? 0 : 1;
+            mix.addFrom (side, 0, inL, n, gain * 0.5f);
+            mix.addFrom (side, 0, inR, n, gain * 0.5f);
+            return;
+        }
         if (r < 0)
         {
-            mix.addFrom (0, 0, left, n, gain);
-            mix.addFrom (1, 0, right, n, gain);
+            mix.addFrom (0, 0, inL, n, gain);
+            mix.addFrom (1, 0, inR, n, gain);
             return;
         }
         const int c = channel (r);
         if (c >= direct.getNumChannels()) return;
         if (isStereo (r))
         {
-            direct.addFrom (c, 0, left, n, gain);
-            if (c + 1 < direct.getNumChannels()) direct.addFrom (c + 1, 0, right, n, gain);
+            direct.addFrom (c, 0, inL, n, gain);
+            if (c + 1 < direct.getNumChannels()) direct.addFrom (c + 1, 0, inR, n, gain);
         }
         else
         {
-            direct.addFrom (c, 0, left, n, gain * 0.5f);
-            direct.addFrom (c, 0, right, n, gain * 0.5f);
+            direct.addFrom (c, 0, inL, n, gain * 0.5f);
+            direct.addFrom (c, 0, inR, n, gain * 0.5f);
         }
     }
 }
@@ -55,6 +65,7 @@ struct TrackInfo
     std::atomic<float> gainDb { 0.0f }, peak { 0.0f }, peakRight { 0.0f };
     std::atomic<bool> mute { false }, solo { false };
     std::atomic<int> output { route::main };
+    bool click = false;          // faixa de click gerada pelo programa
 };
 
 struct Song
@@ -62,6 +73,7 @@ struct Song
     juce::String name { "Nova música" };
     std::vector<std::unique_ptr<TrackInfo>> tracks;
     std::vector<double> beats;   // segundos de cada batida; vazio = ainda não detectadas
+    int accentShift = 0;         // (batida + accentShift) % tempos == 0 é o primeiro tempo
 };
 
 //==============================================================================
@@ -100,6 +112,7 @@ public:
         voices = std::move (next);
         loaded = &song;
         beats = song.beats;
+        accent = song.accentShift;
         length = longest;
         position = 0.0;
         prime();
@@ -135,6 +148,13 @@ public:
         beats.swap (next);
     }
 
+    // Muda qual batida é o primeiro tempo do compasso.
+    void setAccentShift (int shift)
+    {
+        if (loaded != nullptr) loaded->accentShift = shift;
+        accent = shift;
+    }
+
     // Thread de áudio: amostra (0..n-1) em que cai uma batida neste bloco, ou -1.
     // Chamar antes de process(). `number` recebe a ordem da batida na música.
     int beatInBlock (int n, double deviceRate, int& number) const
@@ -144,7 +164,7 @@ public:
         const double start = position;
         const auto at = std::lower_bound (beats.begin(), beats.end(), start);
         if (at == beats.end() || *at >= start + n / deviceRate) return -1;
-        number = (int) (at - beats.begin());
+        number = (int) (at - beats.begin()) + accent;
         return juce::jlimit (0, n - 1, (int) ((*at - start) * deviceRate));
     }
 
@@ -156,7 +176,7 @@ public:
         const auto at = std::upper_bound (beats.begin(), beats.end(), seconds);
         const int next = juce::jlimit (1, (int) beats.size() - 1, (int) (at - beats.begin()));
         const double a = beats[(size_t) next - 1], b = beats[(size_t) next];
-        return (double) (next - 1) + (seconds - a) / juce::jmax (1.0e-6, b - a);
+        return (double) (next - 1 + accent) + (seconds - a) / juce::jmax (1.0e-6, b - a);
     }
 
     // Há batidas e a música está tocando: o metrônomo segue a música.
@@ -247,6 +267,7 @@ private:
     juce::AudioBuffer<float> scratch, out;
     Song* loaded = nullptr;
     std::atomic<bool> playing { false };
+    std::atomic<int> accent { 0 };
     std::atomic<double> position { 0.0 }, length { 0.0 };
 };
 } // namespace cl

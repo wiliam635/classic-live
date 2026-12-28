@@ -6,13 +6,15 @@
 #include "Stems.h"
 #include "Midi.h"
 #include "Beats.h"
+#include "Click.h"
 
 namespace cl
 {
 inline juce::PopupMenu outputMenu (int current, int outputs, std::function<void (int)> choose)
 {
     juce::PopupMenu menu;
-    menu.addItem (route::name (route::main), true, current == route::main, [choose] { choose (route::main); });
+    for (const int r : { route::main, route::left, route::right })
+        menu.addItem (route::name (r), true, current == r, [choose, r] { choose (r); });
     menu.addSeparator();
     for (int c = 0; c < outputs; ++c)
         menu.addItem (route::name (route::mono (c)), true, current == route::mono (c), [choose, c] { choose (route::mono (c)); });
@@ -54,7 +56,11 @@ public:
         button (halfButton, U ("÷2"), [this] { changeBeats (0); });
         button (doubleButton, U ("×2"), [this] { changeBeats (1); });
         button (detectButton, "Detectar BPM", [this] { changeBeats (2); });
-        button (rollButton, U ("Piano roll ▾"), [this] { if (onRollMenu) onRollMenu (rollButton); });
+        button (clickTrackButton, U ("Gerar click"), [this] { requestClick(); });
+        clickTrackButton.setTooltip (U ("Cria uma faixa de click nas batidas da música; escolha a saída dela (Master, L ou R)"));
+        button (accentButton, U ("Tempo 1 ▸"), [this] { moveAccent(); });
+        accentButton.setTooltip (U ("Se o acento do click caiu no tempo errado, avance um tempo"));
+        button (rollButton, U ("Sequenciador ▾"), [this] { if (onRollMenu) onRollMenu (rollButton); });
         rollButton.setTooltip (U ("Escreve uma sequência de notas para um instrumento, em sincronia com a música (entra no próximo compasso)"));
         halfButton.setTooltip (U ("O BPM saiu o dobro do certo"));
         doubleButton.setTooltip (U ("O BPM saiu a metade do certo"));
@@ -156,7 +162,7 @@ public:
         auto* song = engine.multitrack.song();
         g.setColour (colours::text);
         g.setFont (font (30.0f, true));
-        g.drawText (song != nullptr ? song->name : U ("VS — importe uma música"), header, juce::Justification::centredLeft);
+        g.drawText (song != nullptr ? song->name : U ("Mixer — importe uma música"), header, juce::Justification::centredLeft);
         auto clock = [] (double s) { return juce::String ((int) s / 60) + ":" + juce::String ((int) s % 60).paddedLeft ('0', 2); };
         g.setFont (font (22.0f, true));
         g.drawText (clock (engine.multitrack.getPosition()) + " / " + clock (engine.multitrack.getLength()),
@@ -198,8 +204,12 @@ public:
         doubleButton.setBounds (transport.removeFromLeft (40));
         transport.removeFromLeft (8);
         detectButton.setBounds (transport.removeFromLeft (120));
-        transport.removeFromLeft (14);
-        rollButton.setBounds (transport.removeFromLeft (120));
+        transport.removeFromLeft (8);
+        clickTrackButton.setBounds (transport.removeFromLeft (100));
+        transport.removeFromLeft (4);
+        accentButton.setBounds (transport.removeFromLeft (90));
+        transport.removeFromLeft (8);
+        rollButton.setBounds (transport.removeFromLeft (130));
         area.removeFromTop (22);
         auto top = area.removeFromTop (24);
         area.removeFromBottom (10);
@@ -568,8 +578,73 @@ private:
         beatJob.reset();
         beatSong = nullptr;
         engine.multitrack.unload();
+        wantClick = nullptr;
         songs.erase (songs.begin() + index);
         refresh();
+    }
+
+    // ---- click ----
+    static bool hasClickTrack (const Song& song)
+    {
+        for (auto& t : song.tracks)
+            if (t->click) return true;
+        return false;
+    }
+
+    void requestClick()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        if (! song->beats.empty()) { makeClick(); return; }
+        wantClick = song;
+        if (beatJob == nullptr) detectBeats();
+    }
+
+    void moveAccent()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        engine.multitrack.setAccentShift ((song->accentShift + 1) % juce::jmax (1, engine.beatsPerBar.load()));
+        if (hasClickTrack (*song)) makeClick();
+        else message = U ("Primeiro tempo do compasso avançado.");
+        repaint();
+    }
+
+    // Grava (ou regrava) a faixa "Click" da música carregada e recarrega a música no mesmo ponto.
+    void makeClick()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr || song->beats.empty() || song->tracks.empty()) return;
+        wantClick = nullptr;
+        const int index = songIndex (song);
+        const double position = engine.multitrack.getPosition(), length = engine.multitrack.getLength();
+        const bool wasPlaying = engine.multitrack.isPlaying();
+        TrackInfo* click = nullptr;
+        for (auto& t : song->tracks)
+            if (t->click) click = t.get();
+        const auto file = click != nullptr
+            ? juce::File (click->file)
+            : juce::File (song->tracks.front()->file).getSiblingFile ("Click.wav").getNonexistentSibling();
+
+        lanes.clear();
+        cache.clear();
+        engine.multitrack.unload();   // solta o arquivo antes de regravar
+        const bool ok = writeClickTrack (file, song->beats, engine.beatsPerBar.load(), song->accentShift, length);
+        if (ok && click == nullptr)
+        {
+            auto info = std::make_unique<TrackInfo>();
+            info->name = "Click";
+            info->file = file.getFullPathName();
+            info->click = true;
+            info->output = engine.clickOutput.load();
+            song->tracks.push_back (std::move (info));
+        }
+        select (index);
+        engine.multitrack.seek (position);
+        if (wasPlaying) engine.multitrack.play();
+        message = ok ? U ("Faixa de click pronta. Escolha a saída dela no botão da faixa.")
+                     : U ("Não consegui gravar o click na pasta da música.");
+        repaint();
     }
 
     // ---- batidas ----
@@ -581,6 +656,7 @@ private:
         bool hasClick = false;
         for (auto& track : song->tracks)
         {
+            if (track->click) continue;   // o click gerado não serve para achar o BPM
             names.add (track->name);
             paths.add (track->file);
             hasClick = hasClick || track->name.containsIgnoreCase ("click");
@@ -606,7 +682,7 @@ private:
                                                            "Depois funciona sem internet."))
                                           .withButton ("Baixar")
                                           .withButton (U ("Agora não"))
-                                          .withAssociatedComponent (this),
+                                          .withAssociatedComponent (getParentComponent()),
                                       [safe, start, asked] (int result)
         {
             if (safe == nullptr) return;
@@ -622,7 +698,10 @@ private:
         if (song == nullptr) return;
         if (kind == 2) { beatJob.reset(); detectBeats(); }
         else if (! song->beats.empty())
+        {
             engine.multitrack.setBeats (kind == 0 ? beats::halved (song->beats) : beats::doubled (song->beats));
+            if (hasClickTrack (*song)) makeClick();
+        }
         repaint();
         ruler.repaint();
     }
@@ -641,6 +720,8 @@ private:
         if (message.startsWith (U ("Baixando o modelo de BPM"))) message.clear();
         if (done->result.empty()) message = U ("Não encontrei um pulso claro nesta música.");
         else if (beatWanted && ! done->usedModel) message = U ("O modelo de BPM não funcionou aqui; usei o detector simples.");
+        if (auto* song = engine.multitrack.song())
+            if (! done->result.empty() && (song == wantClick || hasClickTrack (*song))) makeClick();
         repaint();
         ruler.repaint();
     }
@@ -708,6 +789,7 @@ private:
             for (auto* name : { "Drum", "Bass", "Guitar", "Piano", "Vox", "Outros" })
                 files.add (done->folder.getChildFile (juce::String (name) + ".wav"));
             addSong (done->input.getFileNameWithoutExtension(), files, false);
+            wantClick = engine.multitrack.song();   // o click sai assim que as batidas forem achadas
         }
         else
             message = U ("Não foi possível separar esta música.");
@@ -737,7 +819,8 @@ private:
     juce::String message;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<stems::Job> job;
-    juce::TextButton halfButton, doubleButton, detectButton, rollButton;
+    juce::TextButton halfButton, doubleButton, detectButton, rollButton, clickTrackButton, accentButton;
+    const Song* wantClick = nullptr;
     std::unique_ptr<beats::Job> beatJob;
     const Song* beatSong = nullptr;
     bool beatWanted = false, beatAsking = false, beatModelDeclined = false;

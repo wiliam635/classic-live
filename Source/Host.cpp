@@ -303,6 +303,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
     {
         auto* x = root->createNewChildElement ("song");
         x->setAttribute ("name", song->name);
+        if (song->accentShift != 0) x->setAttribute ("accent", song->accentShift);
         if (! song->beats.empty())
         {
             juce::StringArray times;
@@ -318,6 +319,7 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
             e->setAttribute ("mute", t->mute.load());
             e->setAttribute ("solo", t->solo.load());
             e->setAttribute ("output", t->output.load());
+            if (t->click) e->setAttribute ("click", true);
         }
     }
     auto* global = root->createNewChildElement ("global");
@@ -520,6 +522,7 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
     {
         auto song = std::make_unique<Song>();
         song->name = x->getStringAttribute ("name");
+        song->accentShift = juce::jlimit (0, 11, x->getIntAttribute ("accent"));
         for (auto& time : juce::StringArray::fromTokens (x->getStringAttribute ("beats"), false))
             song->beats.push_back (time.getDoubleValue());
         for (auto* e : x->getChildWithTagNameIterator ("track"))
@@ -531,6 +534,7 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
             t->mute = e->getBoolAttribute ("mute");
             t->solo = e->getBoolAttribute ("solo");
             t->output = e->getIntAttribute ("output", route::main);
+            t->click = e->getBoolAttribute ("click");
             song->tracks.push_back (std::move (t));
         }
         c.songs.push_back (std::move (song));

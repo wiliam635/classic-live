@@ -1,3 +1,4 @@
+#include "../Source/Click.h"
 #include "../Source/Beats.h"
 #include "../Source/Host.h"
 #include "../Source/Midi.h"
@@ -707,6 +708,47 @@ int main (int argc, char** argv)
         check (targetName ("seqall").isNotEmpty() && targetName ("gseqclear1").contains ("2"), "alvos MIDI do sequenciador têm nome");
     }
 
+    {
+        // saídas Master / L / R
+        juce::AudioBuffer<float> mix (2, 16), direct (2, 16), in (2, 16);
+        mix.clear(); direct.clear();
+        for (int i = 0; i < 16; ++i) in.setSample (0, i, 0.5f), in.setSample (1, i, 0.5f);
+        route::add (route::left, in.getReadPointer (0), in.getReadPointer (1), 16, 1.0f, mix, direct);
+        check (mix.getMagnitude (0, 0, 16) > 0.4f && mix.getMagnitude (1, 0, 16) == 0.0f, "saida L so toca na esquerda");
+        mix.clear();
+        route::add (route::right, in.getReadPointer (0), in.getReadPointer (1), 16, 1.0f, mix, direct);
+        check (mix.getMagnitude (0, 0, 16) == 0.0f && mix.getMagnitude (1, 0, 16) > 0.4f, "saida R so toca na direita");
+
+        // faixa de click: um bip por batida, primeiro tempo mais forte, e tudo salvo no concerto
+        const auto file = juce::File::createTempFile (".wav");
+        check (writeClickTrack (file, { 0.0, 0.5, 1.0, 1.5, 2.0 }, 4, 0, 3.0), "click gravado");
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+        check (reader != nullptr, "click abre como audio");
+        if (reader != nullptr)
+        {
+            juce::AudioBuffer<float> audio (1, (int) reader->lengthInSamples);
+            reader->read (&audio, 0, audio.getNumSamples(), 0, true, false);
+            const float first = audio.getMagnitude (0, 0, 2000), second = audio.getMagnitude (0, 22050, 2000),
+                        gap = audio.getMagnitude (0, 11000, 2000);
+            check (first > second && second > 0.3f && gap == 0.0f, "click cai nas batidas com acento no tempo 1");
+        }
+        reader = nullptr;
+        file.deleteFile();
+
+        Concert concert;
+        auto song = std::make_unique<Song>();
+        song->accentShift = 2;
+        auto track = std::make_unique<TrackInfo>();
+        track->name = "Click";
+        track->click = true;
+        track->output = route::right;
+        song->tracks.push_back (std::move (track));
+        concert.songs.push_back (std::move (song));
+        const auto xml = concertToXml (concert, 0, 120.0)->toString();
+        check (xml.contains ("accent=\"2\"") && xml.contains ("click=") && xml.contains ("output=\"-3\""), "click e saida R salvos");
+    }
     std::cout << (failures == 0 ? "Tudo certo." : "Houve falhas.") << std::endl;
     return failures == 0 ? 0 : 1;
 }

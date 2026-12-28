@@ -57,6 +57,11 @@ public:
         };
         addAndMakeVisible (output);
 
+        sequencer.setButtonText ("Sequenciador");
+        sequencer.setTooltip (U ("Escrever ou gravar uma sequência para este instrumento"));
+        sequencer.onClick = [this] { owner.showRoll (strip); };
+        if (! strip.isAux && ! strip.isAudio) addAndMakeVisible (sequencer);
+
         const juce::String scope (strip.isAux ? "x" : customScope != 0 ? juce::String::charToString ((juce::juce_wchar) customScope) : global ? "g" : "");
         gain.target = strip.isAux ? "aux" + juce::String (index) : scope + "vol" + juce::String (index);
         pan.target  = scope + "pan" + juce::String (index);
@@ -131,6 +136,10 @@ public:
     {
         if ((int) gain.getProperties()["colour"] != (int) colour().getARGB()) applyColour();
         gain.setValue (strip.gainDb, juce::dontSendNotification);
+        const bool recording = strip.seq.recording.load(), running = strip.seq.running.load();
+        sequencer.setButtonText (recording ? U ("● Gravando") : running ? U ("▶ Sequência") : U ("Sequenciador"));
+        sequencer.setColour (juce::TextButton::buttonColourId,
+                             recording ? colours::red.darker (0.2f) : running ? colours::green.darker (0.5f) : colours::raised);
         repaint (meter);
     }
 
@@ -159,7 +168,7 @@ public:
         area.removeFromTop (3);
         name.setBounds (area.removeFromTop (24));
         area.removeFromTop (4);
-        auto slotArea = area.removeFromTop (juce::jlimit (26, maxVisibleSlots * 24, area.getHeight() - 252));
+        auto slotArea = area.removeFromTop (juce::jlimit (26, maxVisibleSlots * 24, area.getHeight() - 276));
         viewport.setBounds (slotArea);
         const int w = slotArea.getWidth() - (slots.size() * 24 > slotArea.getHeight() ? 6 : 0);
         list.setSize (w, slots.size() * 24);
@@ -167,6 +176,8 @@ public:
             slots[i]->setBounds (0, i * 24, w, 22);
         eq.setBounds (area.removeFromTop (20));
         area.removeFromTop (3);
+        sequencer.setBounds (area.removeFromTop (22));
+        area.removeFromTop (2);
         auto row = area.removeFromTop (46);
         pan.setBounds (row.withSizeKeepingCentre (46, row.getHeight()).withHeight (36));
         output.setBounds (area.removeFromBottom (22));
@@ -186,7 +197,7 @@ private:
     const int index;
     Strip& strip;
     const bool global;
-    juce::TextButton name, eq, output;
+    juce::TextButton name, eq, output, sequencer;
     Assignable<juce::TextButton> mute, solo;
     juce::OwnedArray<juce::TextButton> slots;
     juce::Component list;
