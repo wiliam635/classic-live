@@ -107,5 +107,9 @@ target_compile_definitions(ClassicLiveTests PRIVATE ${CLASSIC_DEFINITIONS})
 # só o teste usa o laço de mensagens manual
 target_compile_definitions(ClassicLiveTests PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1)
 target_link_libraries(ClassicLiveTests PRIVATE ${CLASSIC_LIBRARIES})
+# o teste cria o motor e várias músicas na pilha do main; o 1 MB padrão do Windows não basta
+if(MSVC)
+    target_link_options(ClassicLiveTests PRIVATE /STACK:8388608)
+endif()
 classic_bundle_runtime(ClassicLiveTests)
 add_test(NAME engine COMMAND ClassicLiveTests)
