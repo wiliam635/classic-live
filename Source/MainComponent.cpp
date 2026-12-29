@@ -2018,6 +2018,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (vsMode && ! key.getModifiers().isCommandDown())
     {
         if (code == juce::KeyPress::spaceKey) { vsView->toggle(); return true; }
+        if (key == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0)) { vsView->undo(); return true; }
+        if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { if (vsView->deleteSelection()) return true; }
         return false;
     }
     if (key.getModifiers().isCommandDown())

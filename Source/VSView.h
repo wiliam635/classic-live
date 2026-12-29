@@ -24,6 +24,28 @@ inline juce::PopupMenu outputMenu (int current, int outputs, std::function<void 
     return menu;
 }
 
+// Cursor de tesoura (o sistema não tem um).
+inline juce::MouseCursor scissorCursor()
+{
+    constexpr int size = 26;
+    juce::Image image (juce::Image::ARGB, size, size, true);
+    {
+        juce::Graphics g (image);
+        juce::Path p;   // lâminas que se cruzam no centro e os dois aros
+        p.startNewSubPath (6.0f, 3.0f);
+        p.lineTo (17.5f, 17.0f);
+        p.startNewSubPath (20.0f, 3.0f);
+        p.lineTo (8.5f, 17.0f);
+        p.addEllipse (3.5f, 16.0f, 7.0f, 7.0f);
+        p.addEllipse (15.5f, 16.0f, 7.0f, 7.0f);
+        g.setColour (juce::Colours::black);
+        g.strokePath (p, juce::PathStrokeType (4.2f));
+        g.setColour (juce::Colours::white);
+        g.strokePath (p, juce::PathStrokeType (2.0f));
+    }
+    return juce::MouseCursor (image, size / 2, size / 2);
+}
+
 class VSView : public juce::Component,
                private juce::ListBoxModel,
                private juce::Timer
@@ -74,6 +96,28 @@ public:
         prevMarkButton.setTooltip (U ("Voltar para a marcação anterior"));
         nextMarkButton.setTooltip (U ("Pular para a próxima marcação"));
         addMarkButton.setTooltip (U ("Marca o começo de uma parte no ponto onde a música está (encaixa no compasso)"));
+        button (undoButton, U ("↶ Desfazer"), [this] { undo(); });
+        button (cutButton, U ("Cortar trecho"), [this] { cutRange (selFrom, selTo); });
+        button (repeatButton, "Repetir", [this] { repeatRange (selFrom, selTo); });
+        button (silenceButton, "Silenciar", [this] { silenceSelection (true); });
+        button (restoreButton, U ("Voltar som"), [this] { silenceSelection (false); });
+        button (closeButton, U ("✕"), [this] { clearSelection(); });
+        cutButton.setTooltip (U ("Tira o trecho selecionado de todas as faixas (os arquivos não mudam)"));
+        repeatButton.setTooltip (U ("Toca o trecho selecionado mais uma vez"));
+        silenceButton.setTooltip (U ("Cala o trecho só na faixa em que você arrastou"));
+        button (moveTool, U ("✥ Mover"), [this] { setTool (Tool::move); });
+        button (scissorTool, U ("✂ Tesoura"), [this] { setTool (Tool::scissor); });
+        button (rangeTool, U ("▭ Selecionar"), [this] { setTool (Tool::range); });
+        moveTool.setTooltip (U ("Clique num bloco para escolhê-lo; arraste para mudar de lugar; duplo clique corta"));
+        scissorTool.setTooltip (U ("Clique numa faixa para cortá-la ali. Atalho: segure Option (Alt) + Shift e clique"));
+        rangeTool.setTooltip (U ("Arraste para selecionar um trecho: cortar da música, repetir ou silenciar"));
+        for (auto* b : { &moveTool, &scissorTool, &rangeTool })
+            b->setColour (juce::TextButton::buttonOnColourId, colours::accent);
+        moveTool.setToggleState (true, juce::dontSendNotification);
+        button (splitButton, U ("✂ Cortar no cursor"), [this] { splitAtCursor(); });
+        button (deleteClipButton, U ("Excluir bloco"), [this] { deleteSelectedClip(); });
+        for (auto* b : { &cutButton, &repeatButton, &silenceButton, &restoreButton, &closeButton, &splitButton, &deleteClipButton })
+            b->setVisible (false);
         addAndMakeVisible (sections);
         playButton.target = "play";
         stopButton.target = "vsstop";
@@ -90,6 +134,7 @@ public:
     void refresh()
     {
         lanes.clear();
+        clearSelection();
         songList.updateContent();
         auto* song = engine.multitrack.song();
         if (song != nullptr)
@@ -138,6 +183,37 @@ public:
         if (target >= (int) song->markers.size()) return;
         engine.multitrack.seek (target < 0 ? 0.0 : song->markers[(size_t) target].time);
         sectionsChanged();
+    }
+
+    // tecla Delete no Mixer
+    bool deleteSelection()
+    {
+        if (selClip >= 0) { deleteSelectedClip(); return true; }
+        if (selectionActive()) { silenceSelection (true); return true; }
+        return false;
+    }
+
+    void undo()
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr || song != historySong || history.empty()) return;
+        const auto before = history.back();
+        history.pop_back();
+        engine.multitrack.edit ([&before] (Song& s)
+        {
+            s.arrangement = before.arrangement;
+            s.markers = before.markers;
+            for (auto& [track, silences] : before.silences)
+                for (auto& t : s.tracks)
+                    if (t.get() == track) t->silences = silences;
+            for (auto& [track, clips] : before.clips)
+                for (auto& t : s.tracks)
+                    if (t.get() == track) { t->ownClips = clips.first; t->clips = clips.second; }
+        });
+        message = U ("Edição desfeita.");
+        clearSelection();
+        sections.repaint();
+        ruler.repaint();
     }
 
     void toggle()
@@ -195,7 +271,7 @@ public:
                     header, juce::Justification::centredRight);
         if (song != nullptr)
         {
-            const double bpm = beats::bpmAt (song->beats, engine.multitrack.getPosition());
+            const double bpm = beats::bpmAt (song->timelineBeats(), engine.multitrack.getPosition());
             g.setColour (colours::text);
             g.setFont (font (20.0f, true));
             g.drawText (beatJob != nullptr ? U ("BPM…") : bpm > 0 ? juce::String (bpm, 1) + " BPM" : U ("BPM —"),
@@ -204,7 +280,24 @@ public:
         // onde a música está e o que vem em seguida
         const auto section = song != nullptr ? song->sectionText (engine.multitrack.getPosition(), engine.beatsPerBar.load())
                                              : juce::String();
-        if (section.isNotEmpty() && (message.isEmpty() || engine.multitrack.isPlaying()))
+        if (selClip >= 0 && song != nullptr && selTrack != nullptr)
+        {
+            const auto list = song->clipsOf (*selTrack);
+            g.setColour (colours::text);
+            g.setFont (font (14.0f, true));
+            if (selClip < (int) list.size())
+                g.drawText (selTrack->name + "  " + clockText (list[(size_t) selClip].at) + U (" – ")
+                                + clockText (list[(size_t) selClip].finish()),
+                            infoRow.withWidth (selectionLabelWidth), juce::Justification::centredLeft);
+        }
+        else if (selectionActive() && song != nullptr)
+        {
+            g.setColour (colours::text);
+            g.setFont (font (14.0f, true));
+            g.drawText (clockText (selFrom) + U (" – ") + clockText (selTo) + "  (" + song->timeUntil (selFrom, selTo, engine.beatsPerBar.load()) + ")",
+                        infoRow.withWidth (selectionLabelWidth), juce::Justification::centredLeft);
+        }
+        else if (section.isNotEmpty() && (message.isEmpty() || engine.multitrack.isPlaying()))
         {
             const int now = song->sectionAt (engine.multitrack.getPosition());
             g.setColour (now < 0 ? colours::dim : sectionColour (song->markers[(size_t) now].name));
@@ -235,6 +328,15 @@ public:
 
         area.reduce (16, 0);
         area.removeFromTop (56);
+        {
+            // ferramentas no meio do cabeçalho, entre o nome da música e o relógio
+            juce::Rectangle<int> row (area.getRight() - 160 - 320, 14, 320, 30);
+            moveTool.setBounds (row.removeFromLeft (96));
+            row.removeFromLeft (4);
+            scissorTool.setBounds (row.removeFromLeft (104));
+            row.removeFromLeft (4);
+            rangeTool.setBounds (row);
+        }
         auto transport = area.removeFromTop (36);
         playButton.setBounds (transport.removeFromLeft (120));
         transport.removeFromLeft (8);
@@ -258,7 +360,25 @@ public:
         nextMarkButton.setBounds (infoRow.removeFromRight (36).reduced (0, 3));
         infoRow.removeFromRight (4);
         prevMarkButton.setBounds (infoRow.removeFromRight (36).reduced (0, 3));
+        infoRow.removeFromRight (8);
+        undoButton.setBounds (infoRow.removeFromRight (100).reduced (0, 3));
         infoRow.removeFromRight (10);
+        {
+            auto tools = infoRow;
+            selectionLabelWidth = juce::jmin (170, tools.getWidth() / 4);
+            tools.removeFromLeft (selectionLabelWidth);
+            closeButton.setBounds (tools.removeFromRight (30).reduced (0, 3));
+            {
+                auto block = tools;
+                splitButton.setBounds (block.removeFromLeft (tools.getWidth() / 2).reduced (2, 3));
+                deleteClipButton.setBounds (block.removeFromLeft (tools.getWidth() / 3).reduced (2, 3));
+            }
+            const int unit = tools.getWidth() / 10;
+            cutButton.setBounds (tools.removeFromLeft (unit * 3).reduced (2, 3));
+            repeatButton.setBounds (tools.removeFromLeft (unit * 2).reduced (2, 3));
+            silenceButton.setBounds (tools.removeFromLeft (unit * 3).reduced (2, 3));
+            restoreButton.setBounds (tools.reduced (2, 3));
+        }
         area.removeFromTop (4);
         auto marks = area.removeFromTop (24);
         area.removeFromTop (2);
@@ -271,6 +391,8 @@ public:
     }
 
 private:
+    enum class Tool { move, scissor, range };
+
     // Posição do cursor em pixels numa faixa de tempo que começa em `left` e tem `width`.
     int playheadX (int left, int width) const
     {
@@ -377,6 +499,12 @@ private:
         menu.addItem (U ("Mover para o cursor (") + clockText (here) + ")",
                       [change, index, here] { change ([index, here] (Song& s) { s.markers[(size_t) index].time = here; }); });
         menu.addSeparator();
+        const double start = song->markers[(size_t) index].time;
+        const double end = index + 1 < (int) song->markers.size() ? song->markers[(size_t) index + 1].time : engine.multitrack.getLength();
+        menu.addItem (U ("Cortar esta parte da música"), [safe, start, end] { if (safe != nullptr) safe->cutRange (start, end); });
+        menu.addItem (U ("Repetir esta parte"), [safe, start, end] { if (safe != nullptr) safe->repeatRange (start, end); });
+        menu.addSeparator();
+        menu.addItem (U ("Voltar a música ao original"), [safe] { if (safe != nullptr) safe->restoreOriginal(); });
         menu.addItem (U ("Excluir marcação"), [change, index] { change ([index] (Song& s) { s.markers.erase (s.markers.begin() + index); }); });
         menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
     }
@@ -499,10 +627,10 @@ private:
                 g.drawText (clockText (t), x + 3, 2, 48, 14, juce::Justification::left);
             }
             if (auto* song = owner.engine.multitrack.song())
-                if (! song->beats.empty() && getWidth() / (double) song->beats.size() >= 3.0)
+                if (const auto beats = song->timelineBeats(); ! beats.empty() && getWidth() / (double) beats.size() >= 3.0)
                 {
                     g.setColour (colours::accent.withAlpha (0.8f));
-                    for (double beat : song->beats)
+                    for (double beat : beats)
                         g.fillRect (juce::roundToInt (beat / length * getWidth()), getHeight() - 5, 1, 5);
                 }
             g.setColour (colours::amber);
@@ -596,6 +724,11 @@ private:
             const double length = owner.engine.multitrack.getLength();
             if (song == nullptr || length <= 0) return;
             const auto area = wave();
+            if (cutX >= 0)
+            {
+                g.setColour (juce::Colours::white);
+                g.fillRect (cutX - 1, area.getY(), 2, area.getHeight());
+            }
             g.setColour (juce::Colours::white.withAlpha (0.45f));
             for (auto& m : song->markers)
                 g.fillRect (area.getX() + juce::roundToInt (m.time / length * area.getWidth()), area.getY(), 1, area.getHeight());
@@ -621,8 +754,39 @@ private:
             g.fillRect (area);
             const double length = owner.engine.multitrack.getLength();
             g.setColour (juce::Colours::black.withAlpha (0.72f));
-            if (thumbnail.getTotalLength() > 0 && length > 0)
-                thumbnail.drawChannel (g, area.reduced (0, 6), 0.0, length, 0, 1.0f);
+            auto* song = owner.engine.multitrack.song();
+            auto xOf = [&area, length] (double t) { return area.getX() + juce::roundToInt (t / length * area.getWidth()); };
+            if (length > 0 && song != nullptr)
+            {
+                g.setColour (colours::background.withAlpha (0.85f));
+                g.fillRect (area);   // onde não há bloco, fica vazio
+                const auto list = song->clipsOf (info);
+                for (int i = 0; i < (int) list.size(); ++i)
+                    drawClip (g, area, list[(size_t) i], list[(size_t) i].at, length, on,
+                              owner.selTrack == &info && owner.selClip == i);
+                if (dragging >= 0 && dragging < (int) list.size())   // para onde o bloco vai
+                    drawClip (g, area, list[(size_t) dragging], dragAt, length, on, true, 0.7f);
+            }
+            if (length > 0)
+            {
+                for (auto& r : info.silences)
+                {
+                    const auto block = area.withX (xOf (r.start)).withWidth (juce::jmax (1, xOf (r.end) - xOf (r.start)));
+                    g.setColour (colours::background.withAlpha (0.82f));
+                    g.fillRect (block);
+                    g.setColour (colours::dim);
+                    g.setFont (font (12.0f));
+                    g.drawText (U ("silêncio"), block, juce::Justification::centred);
+                }
+                if (owner.selectionActive())
+                {
+                    const auto block = area.withX (xOf (owner.selFrom)).withWidth (juce::jmax (1, xOf (owner.selTo) - xOf (owner.selFrom)));
+                    g.setColour (juce::Colours::white.withAlpha (owner.selTrack == &info ? 0.35f : 0.14f));
+                    g.fillRect (block);
+                    g.setColour (juce::Colours::white);
+                    if (owner.selTrack == &info) g.drawRect (block, 2);
+                }
+            }
             g.setColour (juce::Colours::white.withAlpha (0.88f));
             g.setFont (font (22.0f));
             g.drawText (info.name, area.reduced (8, 3).removeFromTop (26), juce::Justification::centredRight);
@@ -658,11 +822,120 @@ private:
             output.setBounds (last);
         }
 
+        void drawClip (juce::Graphics& g, juce::Rectangle<int> area, const Clip& clip, double at, double length,
+                       bool on, bool selected, float opacity = 1.0f)
+        {
+            const int left = area.getX() + juce::roundToInt (at / length * area.getWidth());
+            const int right = area.getX() + juce::roundToInt ((at + clip.length()) / length * area.getWidth());
+            const juce::Rectangle<int> block (left, area.getY(), juce::jmax (2, right - left - 1), area.getHeight());
+            g.setColour ((on ? colour : colour.withSaturation (0.12f).darker (0.5f)).withMultipliedAlpha (opacity));
+            g.fillRect (block);
+            g.setColour (juce::Colours::black.withAlpha (0.72f * opacity));
+            if (thumbnail.getTotalLength() > 0)
+                thumbnail.drawChannel (g, block.reduced (0, 6), clip.start, clip.end, 0, 1.0f);
+            g.setColour (juce::Colours::white.withAlpha (selected ? 1.0f : 0.35f));
+            g.drawRect (block, selected ? 2 : 1);
+        }
+
+        double timeAt (int x) const
+        {
+            const auto area = wave();
+            return owner.engine.multitrack.getLength() * juce::jlimit (0.0, 1.0, (x - area.getX()) / (double) juce::jmax (1, area.getWidth()));
+        }
+
+        // a tesoura vale com a ferramenta escolhida ou segurando Option (Alt) + Shift
+        bool cutting (const juce::ModifierKeys& mods) const
+        {
+            return owner.tool == Tool::scissor || (mods.isAltDown() && mods.isShiftDown());
+        }
+        // corte sem encaixar no compasso: Cmd no atalho; Option com a ferramenta
+        static bool freeCut (const juce::ModifierKeys& mods)
+        {
+            return mods.isAltDown() && mods.isShiftDown() ? mods.isCommandDown() : mods.isAltDown();
+        }
+
+        // cursor e linha mostrando onde o corte vai cair
+        void showPointer (juce::Point<int> at, const juce::ModifierKeys& mods)
+        {
+            const bool inside = wave().contains (at), scissor = inside && cutting (mods);
+            setMouseCursor (! inside ? juce::MouseCursor (juce::MouseCursor::NormalCursor)
+                            : scissor ? scissorCursor()
+                            : juce::MouseCursor (owner.tool == Tool::range ? juce::MouseCursor::IBeamCursor
+                                                                           : juce::MouseCursor::DraggingHandCursor));
+            int next = -1;
+            const double length = owner.engine.multitrack.getLength();
+            if (scissor && length > 0)
+                next = wave().getX() + juce::roundToInt (owner.snapped (timeAt (at.x), freeCut (mods)) / length * wave().getWidth());
+            if (next != cutX) { cutX = next; repaint(); }
+        }
+        void mouseMove (const juce::MouseEvent& e) override  { showPointer (e.getPosition(), e.mods); }
+        void mouseEnter (const juce::MouseEvent& e) override { showPointer (e.getPosition(), e.mods); }
+        void mouseExit (const juce::MouseEvent&) override    { if (cutX >= 0) { cutX = -1; repaint(); } }
+        void modifierKeysChanged (const juce::ModifierKeys& mods) override { showPointer (getMouseXYRelative(), mods); }
+
+        // Mover: escolhe e arrasta blocos. Tesoura: corta. Selecionar: marca um trecho.
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (wave().contains (e.getMouseDownPosition())) { owner.seekTo (e.x - meterWidth, wave().getWidth()); owner.moveCursor(); }
+            dragging = -1;
+            pressed = wave().contains (e.getMouseDownPosition());
+            auto* song = owner.engine.multitrack.song();
+            if (! pressed || song == nullptr) return;
+            const int clip = song->clipAt (info, timeAt (e.x));
+            if (e.mods.isPopupMenu())
+            {
+                pressed = false;
+                if (clip >= 0 && ! owner.selectionActive()) owner.selectClip (info, clip);
+                owner.editMenu (&info);
+                return;
+            }
+            if (cutting (e.mods)) { pressed = false; owner.split (info, timeAt (e.x), freeCut (e.mods)); return; }
+            if (owner.tool == Tool::move)
+            {
+                if (clip >= 0) owner.selectClip (info, clip);
+                else owner.clearSelection();
+            }
         }
-        void mouseDrag (const juce::MouseEvent& e) override { mouseDown (e); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (! pressed || std::abs (e.getDistanceFromDragStartX()) <= 4) return;
+            if (owner.tool == Tool::range)
+            {
+                owner.select (info, e.getMouseDownX() - meterWidth, e.x - meterWidth, wave().getWidth(), e.mods.isAltDown());
+                return;
+            }
+            auto* song = owner.engine.multitrack.song();
+            if (song == nullptr || owner.selTrack != &info || owner.selClip < 0) return;
+            const auto list = song->clipsOf (info);
+            if (owner.selClip >= (int) list.size()) return;
+            dragging = owner.selClip;
+            const double delta = e.getDistanceFromDragStartX() / (double) juce::jmax (1, wave().getWidth())
+                                     * owner.engine.multitrack.getLength();
+            dragAt = owner.movedTo (list[(size_t) dragging], delta, e.mods.isAltDown());
+            repaint();
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (! pressed) return;
+            if (dragging >= 0)
+            {
+                const int index = dragging;
+                dragging = -1;
+                owner.moveClip (info, index, dragAt);
+                repaint();
+                return;
+            }
+            if (e.mouseWasDraggedSinceMouseDown()) return;
+            if (owner.tool == Tool::range) owner.clearSelection();
+            owner.seekTo (e.x - meterWidth, wave().getWidth());
+            owner.moveCursor();
+        }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            if (owner.tool == Tool::move && ! cutting (e.mods) && wave().contains (e.getPosition())) owner.split (info, timeAt (e.x), e.mods.isAltDown());
+        }
+        bool pressed = false;
+        int dragging = -1, cutX = -1;
+        double dragAt = 0.0;
 
         VSView& owner;
         TrackInfo& info;
@@ -676,6 +949,208 @@ private:
     };
 
     void repaintLanes() { for (auto* lane : lanes) lane->repaint(); }
+
+    // ---- edição ----
+    bool selectionActive() const { return selTo - selFrom > 0.05; }
+
+    void select (TrackInfo& track, int x1, int x2, int width, bool free)
+    {
+        auto* song = engine.multitrack.song();
+        const double length = engine.multitrack.getLength();
+        if (song == nullptr || length <= 0 || width <= 0) return;
+        auto at = [&] (int x)
+        {
+            const double t = length * juce::jlimit (0.0, 1.0, x / (double) width);
+            if (free || x <= 3) return x <= 3 ? 0.0 : t;
+            if (x >= width - 3) return length;
+            return juce::jlimit (0.0, length, song->nearestBar (t, engine.beatsPerBar.load()));
+        };
+        const double a = at (juce::jmin (x1, x2)), b = at (juce::jmax (x1, x2));
+        selFrom = a;
+        selTo = b;
+        selTrack = &track;
+        selectionChanged();
+    }
+
+    void setTool (Tool next)
+    {
+        tool = next;
+        moveTool.setToggleState (tool == Tool::move, juce::dontSendNotification);
+        scissorTool.setToggleState (tool == Tool::scissor, juce::dontSendNotification);
+        rangeTool.setToggleState (tool == Tool::range, juce::dontSendNotification);
+        message = tool == Tool::scissor ? U ("Tesoura: clique na faixa onde quer cortar.")
+                : tool == Tool::range ? U ("Selecionar: arraste sobre um trecho.")
+                                      : U ("Mover: arraste um bloco para mudar de lugar. Option + Shift + clique corta.");
+        clearSelection();
+    }
+
+    void selectClip (TrackInfo& track, int index)
+    {
+        selFrom = selTo = 0.0;
+        selTrack = &track;
+        selClip = index;
+        selectionChanged();
+    }
+
+    // encaixa no compasso, a não ser com Alt
+    double snapped (double seconds, bool free) const
+    {
+        auto* song = engine.multitrack.song();
+        return song == nullptr || free ? seconds : song->nearestBar (seconds, engine.beatsPerBar.load());
+    }
+
+    void split (TrackInfo& track, double seconds, bool free)
+    {
+        auto* target = &track;
+        const double at = snapped (seconds, free);
+        applyEdit ([target, at, seconds] (Song& s) { return s.splitClip (*target, at) || s.splitClip (*target, seconds); },
+                   U ("Bloco cortado. Use Mover para arrastar ou excluir um dos pedaços."),
+                   U ("Não há o que cortar nesse ponto."));
+    }
+
+    void splitAtCursor()
+    {
+        if (selTrack != nullptr) split (*selTrack, engine.multitrack.getPosition(), false);
+    }
+
+    void deleteSelectedClip()
+    {
+        auto* track = selTrack;
+        const int index = selClip;
+        if (track == nullptr || index < 0) return;
+        applyEdit ([track, index] (Song& s) { return s.removeClip (*track, index); }, U ("Bloco excluído."),
+                   U ("Não foi possível excluir o bloco."));
+    }
+
+    // Desloca o bloco em `delta` segundos, andando de compasso em compasso.
+    double movedTo (const Clip& clip, double delta, bool free) const
+    {
+        if (free) return juce::jmax (0.0, clip.at + delta);
+        return juce::jmax (0.0, clip.at + snapped (clip.at + delta, false) - snapped (clip.at, false));
+    }
+
+    void moveClip (TrackInfo& track, int index, double newAt)
+    {
+        auto* target = &track;
+        applyEdit ([target, index, newAt] (Song& s) { return s.moveClip (*target, index, newAt); }, U ("Bloco movido."), {});
+    }
+
+    void clearSelection()
+    {
+        selClip = -1;
+        selFrom = selTo = 0.0;
+        selTrack = nullptr;
+        selectionChanged();
+    }
+
+    void selectionChanged()
+    {
+        const bool active = selectionActive();
+        for (auto* b : { &cutButton, &repeatButton, &silenceButton, &restoreButton })
+            b->setVisible (active);
+        closeButton.setVisible (active || selClip >= 0);
+        splitButton.setVisible (selClip >= 0);
+        deleteClipButton.setVisible (selClip >= 0);
+        if (active)
+            silenceButton.setButtonText (U ("Silenciar ") + (selTrack != nullptr ? selTrack->name : juce::String()));
+        repaintLanes();
+        repaint();
+    }
+
+    struct Snapshot
+    {
+        std::vector<Region> arrangement;
+        std::vector<Marker> markers;
+        std::vector<std::pair<TrackInfo*, std::vector<Region>>> silences;
+        std::vector<std::pair<TrackInfo*, std::pair<bool, std::vector<Clip>>>> clips;
+    };
+
+    // Toda edição passa por aqui, para poder ser desfeita.
+    void applyEdit (const std::function<bool (Song&)>& change, const juce::String& done,
+                    const juce::String& failed = juce::String::fromUTF8 ("Não dá para fazer isso: a música ficaria vazia ou longa demais."))
+    {
+        auto* song = engine.multitrack.song();
+        if (song == nullptr) return;
+        if (song != historySong) { history.clear(); historySong = song; }
+        Snapshot before { song->arrangement, song->markers, {}, {} };
+        for (auto& t : song->tracks)
+        {
+            before.silences.push_back ({ t.get(), t->silences });
+            before.clips.push_back ({ t.get(), { t->ownClips, t->clips } });
+        }
+        bool ok = false;
+        engine.multitrack.edit ([&] (Song& s) { ok = change (s); });
+        if (ok)
+        {
+            history.push_back (std::move (before));
+            if (history.size() > 50) history.erase (history.begin());
+        }
+        message = ok ? done : failed;
+        clearSelection();
+        sections.repaint();
+        ruler.repaint();
+    }
+
+    void cutRange (double from, double to)
+    {
+        applyEdit ([from, to] (Song& s) { return s.cut (from, to); }, U ("Trecho cortado. Desfazer traz de volta."));
+    }
+
+    void repeatRange (double from, double to)
+    {
+        applyEdit ([from, to] (Song& s) { return s.repeat (from, to); }, U ("Trecho repetido."));
+    }
+
+    void silenceSelection (bool silent)
+    {
+        auto* track = selTrack;
+        const double from = selFrom, to = selTo;
+        applyEdit ([track, from, to, silent] (Song&)
+        {
+            if (track == nullptr) return false;
+            if (silent) Song::silence (*track, from, to);
+            else Song::unsilence (*track, from, to);
+            return true;
+        }, silent ? U ("Trecho silenciado nesta faixa.") : U ("Som de volta neste trecho."));
+    }
+
+    void restoreOriginal()
+    {
+        applyEdit ([] (Song& s)
+        {
+            s.arrangement.clear();
+            for (auto& t : s.tracks) { t->silences.clear(); t->clips.clear(); t->ownClips = false; }
+            const double total = s.length();
+            s.markers.erase (std::remove_if (s.markers.begin(), s.markers.end(),
+                                             [total] (const Marker& m) { return m.time >= total; }), s.markers.end());
+            return true;
+        }, U ("Música de volta ao original (confira as marcações)."));
+    }
+
+    void editMenu (TrackInfo* track)
+    {
+        juce::Component::SafePointer<VSView> safe (this);
+        const bool active = selectionActive();
+        const double from = selFrom, to = selTo;
+        juce::PopupMenu menu;
+        if (selClip >= 0 && track == selTrack)
+        {
+            menu.addItem (U ("Cortar no cursor (tesoura)"), [safe] { if (safe != nullptr) safe->splitAtCursor(); });
+            menu.addItem (U ("Excluir este bloco"), [safe] { if (safe != nullptr) safe->deleteSelectedClip(); });
+            menu.addSeparator();
+        }
+        menu.addItem (U ("Cortar o trecho da música (todas as faixas)"), active, false,
+                      [safe, from, to] { if (safe != nullptr) safe->cutRange (from, to); });
+        menu.addItem (U ("Repetir o trecho"), active, false, [safe, from, to] { if (safe != nullptr) safe->repeatRange (from, to); });
+        menu.addItem (U ("Silenciar só esta faixa"), active && track == selTrack, false,
+                      [safe] { if (safe != nullptr) safe->silenceSelection (true); });
+        menu.addItem (U ("Voltar o som desta faixa"), active && track == selTrack, false,
+                      [safe] { if (safe != nullptr) safe->silenceSelection (false); });
+        menu.addSeparator();
+        menu.addItem (U ("Desfazer"), ! history.empty(), false, [safe] { if (safe != nullptr) safe->undo(); });
+        menu.addItem (U ("Voltar a música ao original"), [safe] { if (safe != nullptr) safe->restoreOriginal(); });
+        menu.showMenuAsync (juce::PopupMenu::Options().withMousePosition());
+    }
 
     // Tira a faixa da música (o arquivo de áudio continua no disco).
     void askRemoveTrack (TrackInfo& info)
@@ -838,6 +1313,8 @@ private:
         beatSong = nullptr;
         engine.multitrack.unload();
         wantClick = nullptr;
+        history.clear();
+        historySong = nullptr;
         if (onRemoving) onRemoving();
         songs.erase (songs.begin() + index);
         refresh();
@@ -877,7 +1354,7 @@ private:
         if (song == nullptr || song->beats.empty() || song->tracks.empty()) return;
         wantClick = nullptr;
         const int index = songIndex (song);
-        const double position = engine.multitrack.getPosition(), length = engine.multitrack.getLength();
+        const double position = engine.multitrack.getPosition(), length = song->sourceLength;
         const bool wasPlaying = engine.multitrack.isPlaying();
         TrackInfo* click = nullptr;
         for (auto& t : song->tracks)
@@ -1074,6 +1551,7 @@ private:
         repaint (0, 0, getWidth(), 60);
         const bool any = engine.multitrack.song() != nullptr;
         addMarkButton.setEnabled (any);
+        undoButton.setEnabled (any && engine.multitrack.song() == historySong && ! history.empty());
     }
 
     Engine& engine;
@@ -1086,6 +1564,15 @@ private:
     Sections sections { *this };
     Assignable<juce::TextButton> prevMarkButton, nextMarkButton;
     juce::TextButton addMarkButton;
+    juce::TextButton moveTool, scissorTool, rangeTool, splitButton, deleteClipButton;
+    Tool tool = Tool::move;
+    int selClip = -1;
+    juce::TextButton undoButton, cutButton, repeatButton, silenceButton, restoreButton, closeButton;
+    double selFrom = 0.0, selTo = 0.0;
+    TrackInfo* selTrack = nullptr;
+    int selectionLabelWidth = 170;
+    std::vector<Snapshot> history;
+    const Song* historySong = nullptr;
     juce::Rectangle<int> infoRow;
     juce::Viewport view;
     juce::Component trackArea;

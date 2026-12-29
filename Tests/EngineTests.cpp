@@ -766,6 +766,118 @@ int main (int argc, char** argv)
         check (xml.contains ("<mark") && xml.contains ("name=\"Ponte\""), "marcacoes salvas");
     }
     {
+        // edição: cortar, repetir e silenciar sem mexer nos arquivos
+        Song song;
+        song.sourceLength = 32.0;
+        for (int i = 0; i < 64; ++i) song.beats.push_back (i * 0.5);
+        song.markers = { { 0.0, "Intro" }, { 8.0, "Verso" }, { 16.0, "Ponte" } };
+        song.tracks.push_back (std::make_unique<TrackInfo>());
+        Song::silence (*song.tracks[0], 18.0, 20.0);
+        check (song.cut (8.0, 16.0) && std::abs (song.length() - 24.0) < 1.0e-9, "corte encurta a musica");
+        check (song.markers.size() == 2 && song.markers[1].name == "Ponte" && std::abs (song.markers[1].time - 8.0) < 1.0e-9,
+               "marcacoes andam com o corte");
+        check (std::abs (song.tracks[0]->silences[0].start - 10.0) < 1.0e-9, "silencio anda com o corte");
+        check (song.timelineBeats().size() == 48 && std::abs (song.timelineBeats()[16] - 8.0) < 1.0e-9, "batidas seguem o corte");
+        check (song.repeat (0.0, 8.0) && std::abs (song.length() - 32.0) < 1.0e-9, "repeticao alonga a musica");
+        check (song.markers.size() == 3 && song.markers[1].name == "Intro", "marcacao repetida");
+        Song::unsilence (*song.tracks[0], 0.0, 32.0);
+        check (song.tracks[0]->silences.empty(), "voltar o som");
+        Concert concert;
+        auto saved = std::make_unique<Song>();
+        saved->arrangement = song.arrangement;
+        concert.songs.push_back (std::move (saved));
+        check (concertToXml (concert, 0, 120.0)->toString().contains ("<part"), "edicao salva");
+    }
+    {
+        // o player toca a versão editada: arquivo com 2 s em 0,5 e 2 s em 0,25
+        const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("classic-edit.wav");
+        file.deleteFile();
+        juce::AudioBuffer<float> audio (1, 32000);
+        for (int i = 0; i < 32000; ++i) audio.setSample (0, i, i < 16000 ? 0.5f : 0.25f);
+        {
+            std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+            auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions()
+                              .withSampleRate (8000.0).withNumChannels (1).withBitsPerSample (16));
+            writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+        }
+        Song song;
+        song.tracks.push_back (std::make_unique<TrackInfo>());
+        song.tracks[0]->file = file.getFullPathName();
+        MultitrackPlayer player;
+        player.prepare (512);
+        player.load (song);
+        juce::AudioBuffer<float> mix (2, 512), direct (2, 512);
+        auto level = [&] (double at)
+        {
+            player.seek (at);
+            juce::Thread::sleep (150);
+            mix.clear();
+            player.play();
+            player.process (mix, direct, 512, 8000.0);
+            player.stop();
+            return mix.getSample (0, 300);
+        };
+        check (std::abs (level (0.5) - 0.5f) < 0.01f, "player toca o arquivo inteiro");
+        player.edit ([] (Song& s) { s.cut (0.0, 2.0); });
+        check (std::abs (player.getLength() - 2.0) < 1.0e-6 && std::abs (level (0.5) - 0.25f) < 0.01f, "player pula o trecho cortado");
+        player.edit ([] (Song& s) { s.repeat (0.0, 1.0); });
+        check (std::abs (player.getLength() - 3.0) < 1.0e-6 && std::abs (level (2.5) - 0.25f) < 0.01f, "player toca o trecho repetido");
+        player.edit ([] (Song& s) { Song::silence (*s.tracks[0], 0.0, 1.0); });
+        check (std::abs (level (0.5)) < 1.0e-4f && level (1.5) > 0.2f, "player cala so o trecho");
+        // blocos: tesoura, arrastar e excluir numa faixa só
+        player.edit ([] (Song& s) { s.arrangement.clear(); s.tracks[0]->silences.clear(); });
+        auto& track = *song.tracks[0];
+        player.edit ([&track] (Song& s) { s.splitClip (track, 2.0); });
+        check (song.clipsOf (track).size() == 2, "tesoura divide o bloco");
+        player.edit ([&track] (Song& s) { s.moveClip (track, 1, 4.0); });
+        check (std::abs (player.getLength() - 6.0) < 1.0e-6 && std::abs (level (4.5) - 0.25f) < 0.01f
+                   && std::abs (level (2.5)) < 1.0e-4f, "bloco arrastado toca no novo lugar");
+        player.edit ([&track] (Song& s) { s.moveClip (track, 1, 1.0); });
+        check (std::abs (level (1.5) - 0.25f) < 0.01f && std::abs (level (0.5) - 0.5f) < 0.01f, "bloco por cima substitui");
+        player.edit ([&track] (Song& s) { s.removeClip (track, 0); });
+        check (std::abs (level (0.5)) < 1.0e-4f, "bloco excluido fica mudo");
+        Concert concert;
+        auto saved = std::make_unique<Song>();
+        saved->tracks.push_back (std::make_unique<TrackInfo>());
+        Song::setClips (*saved->tracks[0], { { 1.0, 0.0, 2.0 } });
+        concert.songs.push_back (std::move (saved));
+        const auto xml = concertToXml (concert, 0, 120.0)->toString();
+        check (xml.contains ("ownClips") && xml.contains ("<clip"), "blocos salvos");
+        player.unload();
+        file.deleteFile();
+
+        // tocando direto por cima de um corte longo, sem buraco no som
+        juce::AudioBuffer<float> longAudio (1, 8000 * 40);
+        for (int i = 0; i < longAudio.getNumSamples(); ++i) longAudio.setSample (0, i, i < 8000 * 30 ? 0.5f : 0.25f);
+        {
+            std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+            auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions()
+                              .withSampleRate (8000.0).withNumChannels (1).withBitsPerSample (16));
+            writer->writeFromAudioSampleBuffer (longAudio, 0, longAudio.getNumSamples());
+        }
+        Song far;
+        far.tracks.push_back (std::make_unique<TrackInfo>());
+        far.tracks[0]->file = file.getFullPathName();
+        player.load (far);
+        player.edit ([] (Song& s) { s.cut (1.0, 30.0); });
+        player.seek (0.5);
+        juce::Thread::sleep (150);
+        player.play();
+        float quietest = 1.0f;
+        for (int block = 0; block < 40; ++block)   // ~2,5 s, em tempo real
+        {
+            const double at = player.getPosition();
+            mix.clear();
+            player.process (mix, direct, 512, 8000.0);
+            for (int i = 0; i < 512; ++i)
+                if (std::abs (at + i / 8000.0 - 1.0) > 0.01) quietest = juce::jmin (quietest, mix.getSample (0, i));
+            juce::Thread::sleep (64);
+        }
+        check (quietest > 0.2f, "sem falha ao pular um corte longo");
+        player.unload();
+        file.deleteFile();
+    }
+    {
         // cenas: a nova entra na linha do compasso, do começo do trecho
         const double bps = 120.0 / 60.0 / 48000.0;
         DrumSequencer seq;

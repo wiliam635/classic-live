@@ -326,6 +326,12 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
             e->setAttribute ("time", m.time);
             e->setAttribute ("name", m.name);
         }
+        for (auto& r : song->arrangement)
+        {
+            auto* e = x->createNewChildElement ("part");
+            e->setAttribute ("start", r.start);
+            e->setAttribute ("end", r.end);
+        }
         for (auto& t : song->tracks)
         {
             auto* e = x->createNewChildElement ("track");
@@ -337,6 +343,20 @@ std::unique_ptr<juce::XmlElement> concertToXml (const Concert& c, int activeInde
             e->setAttribute ("output", t->output.load());
             if (t->click) e->setAttribute ("click", true);
             eqSave (*e, t->eq);
+            if (t->ownClips) e->setAttribute ("ownClips", true);
+            for (auto& c : t->clips)
+            {
+                auto* b = e->createNewChildElement ("clip");
+                b->setAttribute ("at", c.at);
+                b->setAttribute ("start", c.start);
+                b->setAttribute ("end", c.end);
+            }
+            for (auto& r : t->silences)
+            {
+                auto* s = e->createNewChildElement ("silence");
+                s->setAttribute ("start", r.start);
+                s->setAttribute ("end", r.end);
+            }
         }
     }
     auto* global = root->createNewChildElement ("global");
@@ -558,6 +578,11 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
         for (auto* e : x->getChildWithTagNameIterator ("mark"))
             song->markers.push_back ({ juce::jmax (0.0, e->getDoubleAttribute ("time")), e->getStringAttribute ("name") });
         song->sortMarkers();
+        for (auto* e : x->getChildWithTagNameIterator ("part"))
+        {
+            const Region r { juce::jmax (0.0, e->getDoubleAttribute ("start")), e->getDoubleAttribute ("end") };
+            if (r.end > r.start) song->arrangement.push_back (r);
+        }
         for (auto* e : x->getChildWithTagNameIterator ("track"))
         {
             auto t = std::make_unique<TrackInfo>();
@@ -569,6 +594,15 @@ void loadConcert (Host& host, std::unique_ptr<juce::XmlElement> xml, double rate
             t->output = e->getIntAttribute ("output", route::main);
             t->click = e->getBoolAttribute ("click");
             eqLoad (*e, t->eq);
+            t->ownClips = e->getBoolAttribute ("ownClips");
+            for (auto* b : e->getChildWithTagNameIterator ("clip"))
+            {
+                const Clip c { juce::jmax (0.0, b->getDoubleAttribute ("at")), juce::jmax (0.0, b->getDoubleAttribute ("start")),
+                               b->getDoubleAttribute ("end") };
+                if (c.end > c.start) t->clips.push_back (c);
+            }
+            for (auto* s : e->getChildWithTagNameIterator ("silence"))
+                t->silences.push_back ({ s->getDoubleAttribute ("start"), s->getDoubleAttribute ("end") });
             song->tracks.push_back (std::move (t));
         }
         c.songs.push_back (std::move (song));
